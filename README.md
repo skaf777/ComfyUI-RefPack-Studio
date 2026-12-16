@@ -1,0 +1,57 @@
+# ComfyUI-RefPack-Studio
+
+**MiniMax H3 Reference to Video AutoCache** replaces the native conditioning node and caches individual visual VAE encodes on disk. **RefPack Builder** remains available as an optional standalone package tool. Both need a compatible ComfyUI version containing `comfy_extras.nodes_minimax_h3`, PyTorch and safetensors. No BExplains extension is required.
+
+## Installation
+
+Clone this repository into ComfyUI's `custom_nodes` directory, then restart ComfyUI:
+
+```bash
+cd ComfyUI/custom_nodes
+git clone https://github.com/skaf777/ComfyUI-RefPack-Studio.git
+```
+
+A compatible ComfyUI installation and MiniMax H3 video VAE are required. No extra Python dependencies are required beyond those provided by ComfyUI.
+
+## AutoCache
+
+Restart ComfyUI, replace the native MiniMax H3 Reference to Video node with the AutoCache node, and reconnect the same inputs and outputs. `Auto Cache` defaults to ON. The Cache Status panel maps connected sockets to the native Picture/Video ordinals and reports HIT, UPDATED or BYPASS. `Clear Cache` removes only this extension's automatic cache files and invalidates the node's ComfyUI graph cache. OFF delegates the same native algorithm without reading or writing the disk cache. ComfyUI may reuse the entire node output when its inputs are unchanged, such as when only a downstream seed changes.
+
+The native node still prepares every input, processes audio, sends the original prompt to the tokenizer and runs Qwen. The adapter intercepts only visual VAE calls. Each cache key fingerprints the prepared pixels, reference type, native code and VAE weights and settings; the saved file contains the exact latent and Qwen vision frames. Video is cached after native duration trimming; changing duration only invalidates a video if the prepared frames change. Pictures are keyed by actual prepared pixels, so `match` and `max` can share an entry when they produce the same input. Position, prompt and seed are excluded. Entries are stored in `cache/` inside this extension, atomically published, checked on load and limited to 20 GiB using least-recently-used file timestamps. Cache is local and can be safely deleted.
+
+Persistent caching requires the stock `comfy.sd.VAE` with `MiniMaxH3VideoVAE`, no model patches, and fingerprintable weights. Unknown, patched or unsupported VAE objects bypass the cache and run natively; there is currently no separate session-only fallback. The first use of a VAE hashes its weights, which may take seconds and substantial memory bandwidth. The fingerprint is reused for that VAE object while its tensor identities and version counters remain unchanged. VAE weights modified through mechanisms that do not update PyTorch version counters are not detected; avoid external in-place mutations. The cache keeps no VAE tensors in global memory. The code targets the locally installed native node interface; future ComfyUI changes should be checked for compatibility.
+
+The console reports per-reference status and wall times for hashing, disk, VAE, Qwen and total. CUDA is synchronized around the selected VAE and Qwen device for timing; multi-device or non-CUDA backend timings may not measure all asynchronous work. The native preprocessing can resize or trim inputs exactly as it normally does; caching adds no resolution reduction. Audio and Qwen states are not cached.
+
+## RefPack Builder
+
+Restart ComfyUI and connect the H3 video VAE and at least one `Picture` or `Video` IMAGE input. Video inputs are decoded frame batches at 24 fps. Set the same generation `width`, `height` and `length` that will be used later, and choose a package name. Run the node as an output node. Files are created in `ComfyUI-RefPack-Studio/refpacks/`; existing files are never overwritten. The output strings contain the file path and reference map.
+
+The builder uses the installed native H3 resize, canvas and temporal helpers. `max` follows the native 2048-pixel short-edge cap; `match` uses the generation pixel area. Images are snapped to 32-pixel dimensions. Videos follow the native canvas policy, are limited by the aligned generation length, and trimmed to the `17n+5` frame grid; fewer than five frames fail. The first frame of an image batch is used, as in the native node. There is no additional compression, resampling, or reduction beyond this native preparation.
+
+Picture and video sockets are sorted by their numeric suffix. Connected pictures are numbered consecutively first, then connected videos are numbered separately, matching the native presentation order. Gaps are compacted; the reference map and manifest retain the original socket numbers. The V3 Autogrow API currently supports up to 100 names per group.
+
+Each package has a versioned JSON `manifest` in safetensors metadata, and exact VAE latents and Qwen vision tensors in their original dtype. Video timestamps are stored at native 2 fps. `storage.load_pack(path)` restores these tensors and ordered entries on CPU. This is the RefPack Studio format, not a claim of binary compatibility with BExplains files. The manifest records VAE class, not a fingerprint of its weights; use the same VAE for reuse. Qwen encoding is not cached.
+
+Builder packages are separate from AutoCache entries; there is no Builder package loading or conditioning node. A future RefPack Encoder must reconstruct the native `minimax_ref_items` and `minimax_refs` and enforce matching preprocessing settings. Existing packages cannot be used directly by the native H3 node. Native video preparation can reduce resolution or trim frames, and `match` depends on generation dimensions. Package files can be large. No audio, prompts, captions or automatic descriptions are stored.
+
+## Sources and licenses
+
+Storage and restoration are adapted from [BExplains/ComfyUI-RefPacks](https://github.com/BExplains/ComfyUI-RefPacks/tree/8864c326df2d238fcdcd4895e672ea21147b4f4e), and H3 reference preparation was informed by [BExplains/ComfyUI-MiniMax-H3-RefPacks](https://github.com/BExplains/ComfyUI-MiniMax-H3-RefPacks/tree/5e64d9721ccdade9405e59c68561f57cb3e07239). Their MIT notice is in `LICENSE-BExplains`. The project is distributed under GPL-3.0 in `LICENSE`, consistent with its integration with ComfyUI's native H3 code. The BExplains 0.3 MP preprocessing and float conversion are not used because they would change the native visual inputs.
+
+## Test
+
+From this directory, using the existing ComfyUI embedded Python:
+
+```powershell
+$env:PYTHONDONTWRITEBYTECODE='1'
+$env:TEMP=(Get-Location).Path; $env:TMP=(Get-Location).Path
+..\..\..\python_embeded\python.exe test_refpack.py
+```
+
+The tests compare prepared inputs, vision tensors, timestamps and mock-VAE outputs against the installed native H3 node, then round-trip the saved tensors and manifest. They do not establish numerical equivalence with real H3 VAE weights, Qwen conditioning, or generated video.
+
+
+## AutoCache validation
+
+Run `test_autocache.py` and `test_refpack.py` with the embedded Python as above. `check_registration.py` checks ComfyUI V3 registration. `test_real_vae.py` and `test_restart_cache.py` are optional local integration tests and require the environment variable `REFPACK_H3_VAE` to point to a compatible H3 video VAE safetensors file. They read the installed VAE and create only temporary files within this project. The tests use a stub CLIP, so they do not prove numerical equivalence of real Qwen conditioning or generated video. The disk format and cache are internal implementation details, not a BExplains package format.
