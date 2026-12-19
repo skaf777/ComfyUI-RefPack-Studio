@@ -23,6 +23,16 @@ Persistent caching requires the stock `comfy.sd.VAE` with `MiniMaxH3VideoVAE`, n
 
 The console reports per-reference status and wall times for hashing, disk, VAE, Qwen and total. CUDA is synchronized around the selected VAE and Qwen device for timing; multi-device or non-CUDA backend timings may not measure all asynchronous work. The native preprocessing can resize or trim inputs exactly as it normally does; caching adds no resolution reduction. Audio and Qwen states are not cached.
 
+### Previs control
+
+The existing AutoCache node has `previs_mode` (OFF by default), `previs_strength` (0.40, range 0–1), `blur_factor` (4, range 2–8), `smooth_radius` (2, range 1–4), `noise_seed` (0), and an optional MODEL input and third MODEL output. The original positive and latent outputs remain at positions 0 and 1. OFF or strength 0 follows the native path and passes the MODEL object through unchanged; an unconnected MODEL yields None.
+
+BLUR blends the first connected video's VAE latent with a per-frame spatial low-pass after the original latent is cached. Strength 0.4 retains 60% of the original latent in this blend, not a measured influence on the generated result. SMOOTH filters only the first video's prepared RGB before VAE encoding with a per-frame edge-aware filter (color sigma 0.08, spatial sigma max(radius/1.5, 0.5), batches of 8). Its filtered pixels get their own ordinary cache entry. Both leave the Qwen presentation and other references unchanged; they require a video VAE and Video 1. Neither changes duration or temporal filtering. Actual output quality has not been evaluated.
+
+NOISE is currently **unsupported**: active use raises an error rather than applying a mismatched noise and timestep label. The installed H3 uses shared labels for visual segment types, and the installed H3Turbo separately reconstructs timestep rows. Both need a compatible, verified per-reference implementation before NOISE can be used. NOISE strength above 0.8 is rejected. No MODEL connection is needed for OFF, BLUR or SMOOTH.
+
+For a manual comparison after restarting ComfyUI, keep the same prompt, references, seed, sampler, size and frame count; test OFF, BLUR at 0.40/factor 4, and SMOOTH at 0.5/radius 2 separately. Compare the first-stage and final results for framing, cuts, layout and copied artifacts. These settings are starting hypotheses, not a quality guarantee.
+
 ## RefPack Builder
 
 Restart ComfyUI and connect the H3 video VAE and at least one `Picture` or `Video` IMAGE input. Video inputs are decoded frame batches at 24 fps. Set the same generation `width`, `height` and `length` that will be used later, and choose a package name. Run the node as an output node. Files are created in `ComfyUI-RefPack-Studio/refpacks/`; existing files are never overwritten. The output strings contain the file path and reference map.

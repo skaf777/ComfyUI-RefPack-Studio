@@ -6,18 +6,29 @@ from comfy_api.latest import io
 from comfy_extras.nodes_minimax_h3 import MiniMaxH3ReferenceToVideo
 
 from . import autocache
+from . import previs_control
 
 
 class _VAEAdapter:
-    def __init__(self, vae, references, signature, metrics, status):
+    def __init__(self, vae, references, signature, metrics, status, mode="OFF", strength=0, factor=4, radius=2):
         self.vae = vae
         self.references = iter(references)
         self.signature = signature
         self.metrics = metrics
         self.status = status
+        self.mode, self.strength, self.factor, self.radius = mode, strength, factor, radius
+        self.video_seen = False
+        self.previs_report = []
 
     def encode(self, frames):
         kind, label = next(self.references)
+        selected = kind == "video" and not self.video_seen
+        if kind == "video":
+            self.video_seen = True
+        if selected and self.mode == "SMOOTH":
+            frames = previs_control.smooth_video_rgb(frames, self.strength, self.radius)
+            self.previs_report = [f"Previs: SMOOTH | {label} | strength={self.strength:.2f} | radius={self.radius} | sigma_color=0.08 | chunk=8",
+                                  f"VAE RGB: {list(frames.shape)} | cache keyed by filtered pixels"]
         if self.signature is None:
             autocache.synchronize(getattr(self.vae, "device", None))
             start = time.perf_counter()
@@ -28,6 +39,11 @@ class _VAEAdapter:
         else:
             latent, state = autocache.cached_encode(self.vae, kind, frames, self.signature, self.metrics)
         self.status.append(f"{label}: {state}")
+        if selected and self.mode == "BLUR":
+            before = list(latent.shape)
+            latent = previs_control.blur_video_latent(latent, self.strength, self.factor)
+            self.previs_report = [f"Previs: BLUR | {label} | strength={self.strength:.2f} | factor={self.factor}",
+                                  f"Video latent: {before} -> {list(latent.shape)}"]
         return latent
 
 
@@ -60,8 +76,16 @@ class MiniMaxH3ReferenceToVideoAutoCache(io.ComfyNode):
         schema = MiniMaxH3ReferenceToVideo.define_schema()
         schema.node_id = "MiniMaxH3ReferenceToVideoAutoCache"
         schema.display_name = "MiniMax H3 Reference to Video AutoCache"
-        schema.outputs = [io.Conditioning.Output("positive"), io.Latent.Output("latent")]
+        schema.outputs = [io.Conditioning.Output("positive"), io.Latent.Output("latent"), io.Model.Output("model", display_name="MODEL")]
         schema.inputs.append(io.Boolean.Input("auto_cache", display_name="Auto Cache", default=True))
+        schema.inputs.extend([
+            io.Combo.Input("previs_mode", options=["OFF", "BLUR", "NOISE", "SMOOTH"], default="OFF"),
+            io.Float.Input("previs_strength", default=0.40, min=0.0, max=1.0, step=0.05),
+            io.Int.Input("blur_factor", default=4, min=2, max=8),
+            io.Int.Input("smooth_radius", default=2, min=1, max=4),
+            io.Int.Input("noise_seed", default=0, min=0, max=2**63-1),
+            io.Model.Input("model", optional=True),
+        ])
         return schema
 
     @classmethod
@@ -70,8 +94,20 @@ class MiniMaxH3ReferenceToVideoAutoCache(io.ComfyNode):
 
     @classmethod
     def execute(cls, clip, prompt, width, height, length, ref_image_size="match", vae=None, audio_vae=None,
-                ref_images=None, ref_videos=None, ref_video_audios=None, ref_audios=None, auto_cache=True):
+                ref_images=None, ref_videos=None, ref_video_audios=None, ref_audios=None, auto_cache=True,
+                previs_mode="OFF", previs_strength=0.40, blur_factor=4, smooth_radius=2, noise_seed=0, model=None):
         start = time.perf_counter()
+        previs_control.validate(previs_mode, previs_strength, blur_factor, smooth_radius, noise_seed)
+        mode = previs_mode if previs_strength > 0 else "OFF"
+        if mode != "OFF":
+            if not any(value is not None for value in (ref_videos or {}).values()):
+                raise ValueError(f"{mode} requires a connected Video 1")
+            if vae is None:
+                raise ValueError(f"{mode} requires a connected video VAE")
+            if mode == "NOISE":
+                if model is None:
+                    raise ValueError("NOISE requires a connected MODEL")
+                raise RuntimeError("NOISE unsupported: per-reference H3 timestep modulation and H3Turbo timestep-table compatibility have not been verified")
         metrics = {"hashing": 0.0, "disk": 0.0, "vae": 0.0, "qwen": 0.0}
         status = []
         refs = []
@@ -101,7 +137,7 @@ class MiniMaxH3ReferenceToVideoAutoCache(io.ComfyNode):
             bypass_reason = "no visual references connected"
             logging.info("[AutoCache] Cache disabled: %s", bypass_reason)
         if vae is not None:
-            actual_vae = _VAEAdapter(vae, refs, signature, metrics, status)
+            actual_vae = _VAEAdapter(vae, refs, signature, metrics, status, mode, previs_strength, blur_factor, smooth_radius)
         else:
             actual_vae = None
             status = [f"{label}: NO VAE" for _, label in refs]
@@ -117,6 +153,11 @@ class MiniMaxH3ReferenceToVideoAutoCache(io.ComfyNode):
             report_lines.append(f"Reason: {bypass_reason}")
         report_lines.extend(status)
         report_lines.append(f"Reused: {hits}   Encoded: {updates}")
+        if mode != "OFF":
+            if not actual_vae.video_seen or not actual_vae.previs_report:
+                raise ValueError(f"{mode} could not locate Video 1 in the native VAE calls")
+            report_lines.extend(actual_vae.previs_report)
+            report_lines.append("Other references, Qwen presentation and timing: unchanged")
         report = "\n".join(report_lines)
         elapsed = time.perf_counter() - start
         image_total = sum(kind == "image" for kind, _ in refs)
@@ -127,4 +168,4 @@ class MiniMaxH3ReferenceToVideoAutoCache(io.ComfyNode):
         logging.info("[AutoCache] Images %s/%s cached; Videos %s/%s cached; VAE source %s; Hashing %.3fs; Disk %.3fs; VAE %.3fs; Qwen %.3fs; Total %.3fs",
                      image_hits, image_total, video_hits, video_total, source or "in-memory", metrics["hashing"], metrics["disk"], metrics["vae"], metrics["qwen"], elapsed)
         logging.info("[AutoCache] %s", report.replace("\n", "; "))
-        return io.NodeOutput(*native_output.result, ui={"text": [report]})
+        return io.NodeOutput(*native_output.result, model, ui={"text": [report]})
