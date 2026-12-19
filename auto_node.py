@@ -2,6 +2,7 @@
 import logging
 import time
 
+import torch
 from comfy_api.latest import io
 from comfy_extras.nodes_minimax_h3 import MiniMaxH3ReferenceToVideo
 
@@ -48,14 +49,30 @@ class _VAEAdapter:
 
 
 class _ClipAdapter:
-    def __init__(self, clip, metrics):
+    def __init__(self, clip, metrics, mode="OFF", strength=0):
         self.clip = clip
         self.metrics = metrics
+        self.mode = mode
+        self.strength = strength
+        self.video_modified = False
         self.device = getattr(getattr(clip, "patcher", None), "load_device", None)
 
     def tokenize(self, *args, **kwargs):
         start = time.perf_counter()
         try:
+            if self.mode == "SPATIAL_ONLY" and self.strength > 0:
+                items = list(kwargs.get("minimax_ref_items") or [])
+                for index, item in enumerate(items):
+                    if item.get("type") == "video":
+                        item = item.copy()
+                        frames = item["data"]
+                        item["data"] = torch.lerp(frames, torch.full_like(frames, 0.5), self.strength)
+                        items[index] = item
+                        kwargs["minimax_ref_items"] = items
+                        self.video_modified = True
+                        break
+                else:
+                    raise ValueError("SPATIAL_ONLY could not locate Video 1 in the Qwen presentation")
             return self.clip.tokenize(*args, **kwargs)
         finally:
             self.metrics["qwen"] += time.perf_counter() - start
@@ -79,7 +96,7 @@ class MiniMaxH3ReferenceToVideoAutoCache(io.ComfyNode):
         schema.outputs = [io.Conditioning.Output("positive"), io.Latent.Output("latent"), io.Model.Output("model", display_name="MODEL")]
         schema.inputs.append(io.Boolean.Input("auto_cache", display_name="Auto Cache", default=True))
         schema.inputs.extend([
-            io.Combo.Input("previs_mode", options=["OFF", "BLUR", "NOISE", "SMOOTH"], default="OFF"),
+            io.Combo.Input("previs_mode", options=["OFF", "BLUR", "NOISE", "SMOOTH", "SPATIAL_ONLY"], default="OFF"),
             io.Float.Input("previs_strength", default=0.40, min=0.0, max=1.0, step=0.05),
             io.Int.Input("blur_factor", default=4, min=2, max=8),
             io.Int.Input("smooth_radius", default=2, min=1, max=4),
@@ -141,8 +158,9 @@ class MiniMaxH3ReferenceToVideoAutoCache(io.ComfyNode):
         else:
             actual_vae = None
             status = [f"{label}: NO VAE" for _, label in refs]
+        actual_clip = _ClipAdapter(clip, metrics, mode, previs_strength)
         native_output = MiniMaxH3ReferenceToVideo.execute(
-            _ClipAdapter(clip, metrics), prompt, width, height, length, ref_image_size,
+            actual_clip, prompt, width, height, length, ref_image_size,
             actual_vae, audio_vae, ref_images, ref_videos, ref_video_audios, ref_audios,
         )
         hits = sum(line.endswith("HIT") for line in status)
@@ -153,7 +171,16 @@ class MiniMaxH3ReferenceToVideoAutoCache(io.ComfyNode):
             report_lines.append(f"Reason: {bypass_reason}")
         report_lines.extend(status)
         report_lines.append(f"Reused: {hits}   Encoded: {updates}")
-        if mode != "OFF":
+        if mode == "SPATIAL_ONLY":
+            if not actual_vae.video_seen or not actual_clip.video_modified:
+                raise ValueError("SPATIAL_ONLY could not locate Video 1 in the VAE and Qwen paths")
+            spatial_report = ["SPATIAL_ONLY ACTIVE", "Video 1 VAE: UNCHANGED",
+                              f"Video 1 Qwen: RGB blend toward 0.5 | strength={previs_strength:.2f}",
+                              "Picture references: UNCHANGED", "Audio references: UNCHANGED"]
+            report_lines.extend(spatial_report)
+            for line in spatial_report:
+                logging.info("[AutoCache] %s", line)
+        elif mode != "OFF":
             if not actual_vae.video_seen or not actual_vae.previs_report:
                 raise ValueError(f"{mode} could not locate Video 1 in the native VAE calls")
             report_lines.extend(actual_vae.previs_report)

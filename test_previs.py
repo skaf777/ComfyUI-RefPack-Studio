@@ -1,18 +1,75 @@
 """CPU-only tests with fake VAE and CLIP; no model weights or sampling."""
 import unittest
+import importlib.util
 from pathlib import Path
 import sys
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import test_autocache as base
 import torch
 from refpack_studio import autocache, previs_control
-from refpack_studio.auto_node import MiniMaxH3ReferenceToVideoAutoCache as Auto
+from refpack_studio.auto_node import MiniMaxH3ReferenceToVideoAutoCache as Auto, _ClipAdapter
 from comfy_extras.nodes_minimax_h3 import MiniMaxH3ReferenceToVideo
+from comfy.text_encoders.minimax import MiniMaxH3Tokenizer, process_video_block
 
 
 class FilterTests(unittest.TestCase):
+    def test_spatial_clip_copy_and_native_tokenizer(self):
+        frames = torch.rand(3, 32, 32, 3)
+        original = frames.clone()
+        picture = torch.rand(1, 32, 32, 3)
+        other_video = torch.rand(2, 32, 32, 3)
+        items = [{"type": "image", "data": picture}, {"type": "audio"},
+                 {"type": "video", "data": frames, "timestamps": [0., .5, 1.]},
+                 {"type": "video", "data": other_video, "timestamps": [0., .5]}]
+        clip = base.Clip()
+        adapter = _ClipAdapter(clip, {"qwen": 0.}, "SPATIAL_ONLY", .5)
+        adapter.tokenize("hello", minimax_ref_items=items)
+        self.assertIsNot(clip.items, items)
+        self.assertIsNot(clip.items[2], items[2])
+        for i in (0, 1, 3):
+            self.assertIs(clip.items[i], items[i])
+        self.assertIs(clip.items[2]["timestamps"], items[2]["timestamps"])
+        self.assertEqual(clip.items[2]["data"].shape, frames.shape)
+        self.assertEqual(clip.items[2]["data"].dtype, frames.dtype)
+        self.assertEqual(clip.items[2]["data"].device, frames.device)
+        self.assertTrue(torch.equal(clip.items[2]["data"], torch.lerp(frames, torch.full_like(frames, .5), .5)))
+        self.assertTrue(torch.equal(frames, original))
+
+        tokenizer = MiniMaxH3Tokenizer.__new__(MiniMaxH3Tokenizer)
+        tokenizer.clip = "stub"
+        class TextTokenizer:
+            def tokenize_with_weights(self, text, **kwargs):
+                return [[(ord(c), 1.) for c in text]]
+        tokenizer.stub = TextTokenizer()
+        off = tokenizer.tokenize_with_weights("hello", minimax_ref_items=items)["stub"][0]
+        spatial = tokenizer.tokenize_with_weights("hello", minimax_ref_items=clip.items)["stub"][0]
+        self.assertEqual(len(off), len(spatial))
+        changed = 0
+        for before, after in zip(off, spatial):
+            if isinstance(before[0], dict):
+                self.assertEqual(before[0].keys(), after[0].keys())
+                self.assertEqual(before[0]["data"].shape, after[0]["data"].shape)
+                self.assertEqual(before[0].get("minimax_video_block"), after[0].get("minimax_video_block"))
+                if not torch.equal(before[0]["data"], after[0]["data"]):
+                    changed += 1
+                    _, grid_before = process_video_block(before[0]["data"])
+                    _, grid_after = process_video_block(after[0]["data"])
+                    self.assertTrue(torch.equal(grid_before, grid_after))
+            else:
+                self.assertEqual(before, after)
+        self.assertEqual(changed, 2)  # odd frame is padded to two temporal blocks
+        adapter = _ClipAdapter(clip, {"qwen": 0.}, "SPATIAL_ONLY", 1.)
+        adapter.tokenize("hello", minimax_ref_items=items)
+        self.assertTrue(torch.equal(clip.items[2]["data"], torch.full_like(frames, .5)))
+        normalized, _ = process_video_block(clip.items[2]["data"][:2])
+        self.assertTrue(torch.equal(normalized, torch.zeros_like(normalized)))
+        adapter = _ClipAdapter(clip, {"qwen": 0.}, "SPATIAL_ONLY", 0.)
+        adapter.tokenize("hello", minimax_ref_items=items)
+        self.assertIs(clip.items, items)
+
     def test_blur(self):
         z = torch.zeros(1, 24, 2, 8, 8)
         z[:, :, 0, ::2, ::2] = 1
@@ -46,6 +103,81 @@ class FilterTests(unittest.TestCase):
 
 
 class IntegrationTests(base.AutoTests):
+    def test_spatial_only_preserves_refs_and_cache(self):
+        videos = {"ref_video_0": None, "ref_video_1": torch.rand(22, 32, 32, 3),
+                  "ref_video_2": torch.rand(22, 32, 32, 3)}
+        saved = {k: v.clone() if v is not None else None for k, v in videos.items()}
+        sound = {"waveform": torch.rand(1, 1, 50), "sample_rate": 32000}
+        model = object()
+        def run(mode, strength):
+            clip = base.Clip()
+            result = Auto.execute(clip, "hello <Video 1>", 64, 64, 22, "max", self.vae,
+                                  base.AudioVAE(), self.images, videos, {"ref_video_audio_1": sound},
+                                  {"ref_audio_0": sound}, True, mode, strength, model=model)
+            return result, clip
+        off, original_clip = run("OFF", .4)
+        cache_files = {p.name: p.read_bytes() for p in autocache.CACHE_DIR.glob("*.safetensors")}
+        spatial, spatial_clip = run("SPATIAL_ONLY", .5)
+        zero, zero_clip = run("SPATIAL_ONLY", 0.)
+        self.assertEqual(self.vae.calls, 11)
+        self.assertEqual(cache_files, {p.name: p.read_bytes() for p in autocache.CACHE_DIR.glob("*.safetensors")})
+        self.assertIs(spatial[2], model)
+        base.assert_value(self, off[0], spatial[0])  # fake CLIP returns identical conditioning
+        base.assert_value(self, off[0], zero[0])
+        base.assert_value(self, original_clip.items, zero_clip.items)
+        old_refs = off[0][0][1]["minimax_refs"]
+        new_refs = spatial[0][0][1]["minimax_refs"]
+        self.assertEqual([x["kind"] for x in old_refs], ["image"] * 9 + ["video_audio", "video", "audio"])
+        for before, after in zip(old_refs, new_refs):
+            base.assert_value(self, before, after)
+            if "latent" in before:
+                self.assertTrue(torch.equal(before["latent"].contiguous().view(torch.uint8),
+                                            after["latent"].contiguous().view(torch.uint8)))
+        for before, after in zip(off[1]["samples"].tensors, spatial[1]["samples"].tensors):
+            self.assertTrue(torch.equal(before, after))
+        oi, si = original_clip.items, spatial_clip.items
+        first_video = next(i for i, item in enumerate(oi) if item["type"] == "video")
+        for i, (before, after) in enumerate(zip(oi, si)):
+            if i != first_video:
+                base.assert_value(self, before, after)
+            else:
+                self.assertEqual(before["timestamps"], after["timestamps"])
+                self.assertEqual(before["data"].shape, after["data"].shape)
+                self.assertTrue(torch.equal(after["data"], torch.lerp(before["data"], torch.full_like(before["data"], .5), .5)))
+        self.assertEqual(original_clip.prompt, spatial_clip.prompt)
+        self.assertIn("SPATIAL_ONLY ACTIVE", spatial.ui["text"][0])
+        self.assertIn("Video 1 VAE: UNCHANGED", spatial.ui["text"][0])
+        self.assertIn("Reused: 11", spatial.ui["text"][0])
+        for name, value in videos.items():
+            if value is not None:
+                self.assertTrue(torch.equal(value, saved[name]))
+
+        turbo_path = Path(__file__).resolve().parent.parent / "comfyui-minimax-h3-turbo" / "__init__.py"
+        if turbo_path.exists():
+            spec = importlib.util.spec_from_file_location("refpack_test_h3turbo", turbo_path)
+            turbo = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(turbo)
+            class Patcher:
+                def add_wrapper_with_key(self, kind, key, wrapper):
+                    self.wrapper = wrapper
+            class DiffusionModel:
+                def named_buffers(self): return []
+                def named_parameters(self): return []
+            patcher = Patcher()
+            with patch.object(turbo, "_egrid", return_value=torch.zeros(2, 4)):
+                turbo._inject_adaln_egrid(patcher, DiffusionModel(), {}, [], 1.)
+            calls = []
+            def executor(*args, **kwargs):
+                calls.append(kwargs["minimax_payload"])
+                return "forward-called"
+            for refs in (old_refs, new_refs):
+                result = patcher.wrapper(executor, None, torch.tensor([500.]), torch.zeros(1, 1, 4),
+                                         minimax_payload={"refs": refs})
+                self.assertEqual(result, "forward-called")
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(turbo._unique_t(torch.tensor([500.]), 12., 3., calls[0]),
+                             turbo._unique_t(torch.tensor([500.]), 12., 3., calls[1]))
+
     def call(self, mode="OFF", strength=.4, model=None, videos=None, vae=True, **kwargs):
         clip = base.Clip()
         video = self.video if videos is None else videos
@@ -95,7 +227,7 @@ class IntegrationTests(base.AutoTests):
         self.assertIn("cache keyed by filtered pixels", smooth.ui["text"][0])
 
     def test_errors(self):
-        for mode in ("BLUR", "SMOOTH", "NOISE"):
+        for mode in ("BLUR", "SMOOTH", "NOISE", "SPATIAL_ONLY"):
             with self.assertRaisesRegex(ValueError, "Video 1"):
                 self.call(mode, videos={})
             with self.assertRaisesRegex(ValueError, "VAE"):
@@ -106,6 +238,7 @@ class IntegrationTests(base.AutoTests):
             self.call("NOISE", model=object())
         with self.assertRaisesRegex(ValueError, "0.8"):
             self.call("NOISE", .9, model=object())
+        self.call("SPATIAL_ONLY", 0., videos={}, vae=False)
 
     def test_only_first_video_with_audio_and_images(self):
         class SpatialVAE(base.VAE):

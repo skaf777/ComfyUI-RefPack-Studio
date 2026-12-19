@@ -6,7 +6,7 @@ import torch.nn.functional as F
 
 
 def validate(mode, strength, factor, radius, seed):
-    if mode not in ("OFF", "BLUR", "NOISE", "SMOOTH"):
+    if mode not in ("OFF", "BLUR", "NOISE", "SMOOTH", "SPATIAL_ONLY"):
         raise ValueError(f"Unknown previs_mode: {mode}")
     if not math.isfinite(strength) or not 0 <= strength <= 1:
         raise ValueError("previs_strength must be between 0 and 1")
