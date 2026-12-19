@@ -36,6 +36,28 @@ def blur_video_latent(z, strength, factor):
     return torch.lerp(x, low, strength).to(z.dtype)
 
 
+def noise_video_latent(z, strength, seed):
+    if not math.isfinite(strength) or not 0 <= strength <= 0.8:
+        raise ValueError("NOISE previs_strength must be between 0 and 0.8")
+    if not isinstance(seed, int) or not 0 <= seed <= 2**63 - 1:
+        raise ValueError("noise_seed must be between 0 and 2^63-1")
+    if not isinstance(z, torch.Tensor) or z.ndim != 5 or z.shape[:2] != (1, 24) or not z.is_floating_point() or min(z.shape[2:]) < 1:
+        raise ValueError("NOISE expects a floating point H3 video latent [1,24,T,H,W]")
+    if not torch.isfinite(z).all():
+        raise ValueError("NOISE video latent must be finite")
+    if strength == 0:
+        return z
+    x = z.float()
+    mean = x.mean(dim=(2, 3, 4), keepdim=True)
+    std = x.std(dim=(2, 3, 4), keepdim=True, unbiased=False).clamp_min(1e-6)
+    generator = torch.Generator(device="cpu").manual_seed(seed)
+    noise = torch.randn(x.shape, generator=generator, dtype=torch.float32, device="cpu").to(x.device)
+    result = (mean + math.sqrt(1.0 - strength) * (x - mean) + math.sqrt(strength) * std * noise).to(z.dtype)
+    if not torch.isfinite(result).all():
+        raise ValueError("NOISE produced non-finite video latent values")
+    return result
+
+
 def smooth_video_rgb(frames, strength, radius, chunk=8):
     if strength == 0:
         return frames

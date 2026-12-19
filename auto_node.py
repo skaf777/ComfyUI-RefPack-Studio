@@ -11,13 +11,14 @@ from . import previs_control
 
 
 class _VAEAdapter:
-    def __init__(self, vae, references, signature, metrics, status, mode="OFF", strength=0, factor=4, radius=2):
+    def __init__(self, vae, references, signature, metrics, status, mode="OFF", strength=0, factor=4, radius=2, seed=0):
         self.vae = vae
         self.references = iter(references)
         self.signature = signature
         self.metrics = metrics
         self.status = status
         self.mode, self.strength, self.factor, self.radius = mode, strength, factor, radius
+        self.seed = seed
         self.video_seen = False
         self.previs_report = []
 
@@ -45,6 +46,10 @@ class _VAEAdapter:
             latent = previs_control.blur_video_latent(latent, self.strength, self.factor)
             self.previs_report = [f"Previs: BLUR | {label} | strength={self.strength:.2f} | factor={self.factor}",
                                   f"Video latent: {before} -> {list(latent.shape)}"]
+        elif selected and self.mode == "NOISE":
+            latent = previs_control.noise_video_latent(latent, self.strength, self.seed)
+            self.previs_report = [f"Previs: NOISE (experimental) | {label} | strength={self.strength:.2f} | seed={self.seed}",
+                                  f"Video latent: {list(latent.shape)} | H3 timestep modulation unchanged"]
         return latent
 
 
@@ -121,10 +126,6 @@ class MiniMaxH3ReferenceToVideoAutoCache(io.ComfyNode):
                 raise ValueError(f"{mode} requires a connected Video 1")
             if vae is None:
                 raise ValueError(f"{mode} requires a connected video VAE")
-            if mode == "NOISE":
-                if model is None:
-                    raise ValueError("NOISE requires a connected MODEL")
-                raise RuntimeError("NOISE unsupported: per-reference H3 timestep modulation and H3Turbo timestep-table compatibility have not been verified")
         metrics = {"hashing": 0.0, "disk": 0.0, "vae": 0.0, "qwen": 0.0}
         status = []
         refs = []
@@ -154,7 +155,7 @@ class MiniMaxH3ReferenceToVideoAutoCache(io.ComfyNode):
             bypass_reason = "no visual references connected"
             logging.info("[AutoCache] Cache disabled: %s", bypass_reason)
         if vae is not None:
-            actual_vae = _VAEAdapter(vae, refs, signature, metrics, status, mode, previs_strength, blur_factor, smooth_radius)
+            actual_vae = _VAEAdapter(vae, refs, signature, metrics, status, mode, previs_strength, blur_factor, smooth_radius, noise_seed)
         else:
             actual_vae = None
             status = [f"{label}: NO VAE" for _, label in refs]

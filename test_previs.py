@@ -1,6 +1,7 @@
 """CPU-only tests with fake VAE and CLIP; no model weights or sampling."""
 import unittest
 import importlib.util
+import math
 from pathlib import Path
 import sys
 from unittest.mock import patch
@@ -16,6 +17,33 @@ from comfy.text_encoders.minimax import MiniMaxH3Tokenizer, process_video_block
 
 
 class FilterTests(unittest.TestCase):
+    def test_noise_formula_and_validation(self):
+        z = torch.randn(1, 24, 3, 5, 6, dtype=torch.float16)
+        original = z.clone()
+        state = torch.random.get_rng_state().clone()
+        self.assertIs(previs_control.noise_video_latent(z, 0, 0), z)
+        result = previs_control.noise_video_latent(z, .5, 42)
+        self.assertTrue(torch.equal(state, torch.random.get_rng_state()))
+        x = z.float()
+        mean = x.mean((2, 3, 4), keepdim=True)
+        std = x.std((2, 3, 4), keepdim=True, unbiased=False).clamp_min(1e-6)
+        g = torch.Generator(device="cpu").manual_seed(42)
+        expected = (mean + math.sqrt(.5) * (x - mean) + math.sqrt(.5) * std * torch.randn(x.shape, generator=g)).to(z.dtype)
+        self.assertTrue(torch.equal(result, expected))
+        self.assertTrue(torch.equal(result, previs_control.noise_video_latent(z, .5, 42)))
+        self.assertFalse(torch.equal(result, previs_control.noise_video_latent(z, .5, 43)))
+        self.assertTrue(torch.equal(z, original))
+        self.assertEqual((result.shape, result.dtype, result.device), (z.shape, z.dtype, z.device))
+        for invalid in (torch.zeros(1, 23, 1, 1, 1), torch.zeros(1, 24, 1, 1, 1, dtype=torch.int64),
+                        torch.full((1, 24, 1, 1, 1), float('nan'))):
+            with self.assertRaises(ValueError):
+                previs_control.noise_video_latent(invalid, .5, 0)
+        for strength in (-.1, .9, float('nan')):
+            with self.assertRaises(ValueError):
+                previs_control.noise_video_latent(z, strength, 0)
+        with self.assertRaises(ValueError):
+            previs_control.noise_video_latent(z, .5, -1)
+
     def test_spatial_clip_copy_and_native_tokenizer(self):
         frames = torch.rand(3, 32, 32, 3)
         original = frames.clone()
@@ -103,6 +131,60 @@ class FilterTests(unittest.TestCase):
 
 
 class IntegrationTests(base.AutoTests):
+    def test_noise_first_video_cache_and_references(self):
+        class SpatialVAE(base.VAE):
+            def encode(self, frames):
+                self.calls += 1
+                x = torch.nn.functional.adaptive_avg_pool2d(frames[:1].permute(0, 3, 1, 2), (2, 2))
+                return x[:, :1].unsqueeze(2).expand(1, 24, 2, 2, 2).clone()
+        self.vae = SpatialVAE()
+        videos = {"ref_video_0": None, "ref_video_1": torch.rand(5, 32, 32, 3),
+                  "ref_video_2": torch.rand(5, 32, 32, 3)}
+        originals = {k: v.clone() if v is not None else None for k, v in videos.items()}
+        sound = {"waveform": torch.rand(1, 1, 50), "sample_rate": 32000}
+        model = object()
+        def run(mode, strength=.5, seed=0, input_model=None):
+            clip = base.Clip()
+            result = Auto.execute(clip, "hello <Video 1>", 64, 64, 5, "max", self.vae,
+                                  base.AudioVAE(), self.images, videos, {"ref_video_audio_1": sound},
+                                  {"ref_audio_0": sound}, True, mode, strength,
+                                  noise_seed=seed, model=input_model)
+            return result, clip
+        off, off_clip = run("OFF", input_model=model)
+        cache = {p.name: p.read_bytes() for p in autocache.CACHE_DIR.glob("*.safetensors")}
+        noise, noise_clip = run("NOISE", input_model=model)
+        repeat, _ = run("NOISE")
+        different, _ = run("NOISE", seed=1)
+        zero, _ = run("NOISE", strength=0)
+        off_again, _ = run("OFF")
+        self.assertEqual(self.vae.calls, 11)
+        self.assertEqual(cache, {p.name: p.read_bytes() for p in autocache.CACHE_DIR.glob("*.safetensors")})
+        self.assertIs(noise[2], model)
+        self.assertIsNone(repeat[2])
+        base.assert_value(self, off_clip.items, noise_clip.items)
+        before = off[0][0][1]["minimax_refs"]
+        after = noise[0][0][1]["minimax_refs"]
+        self.assertEqual([x["kind"] for x in before], ["image"] * 9 + ["video_audio", "video", "audio"])
+        for i in list(range(9)) + [10, 11]:
+            base.assert_value(self, before[i], after[i])
+        for key in before[9]:
+            if key != "latent":
+                base.assert_value(self, before[9][key], after[9][key])
+        expected = previs_control.noise_video_latent(before[9]["latent"], .5, 0)
+        self.assertTrue(torch.equal(after[9]["latent"], expected))
+        self.assertFalse(torch.equal(before[9]["latent"], expected))
+        self.assertTrue(torch.equal(repeat[0][0][1]["minimax_refs"][9]["latent"], expected))
+        self.assertFalse(torch.equal(different[0][0][1]["minimax_refs"][9]["latent"], expected))
+        base.assert_value(self, off[0], zero[0])
+        base.assert_value(self, off[0], off_again[0])
+        for a, b in zip(off[1]["samples"].tensors, noise[1]["samples"].tensors):
+            self.assertTrue(torch.equal(a, b))
+        self.assertIn("H3 timestep modulation unchanged", noise.ui["text"][0])
+        self.assertIn("Video 1 (ref_video_1): HIT", noise.ui["text"][0])
+        for name, value in videos.items():
+            if value is not None:
+                self.assertTrue(torch.equal(value, originals[name]))
+
     def test_spatial_only_preserves_refs_and_cache(self):
         videos = {"ref_video_0": None, "ref_video_1": torch.rand(22, 32, 32, 3),
                   "ref_video_2": torch.rand(22, 32, 32, 3)}
@@ -232,10 +314,6 @@ class IntegrationTests(base.AutoTests):
                 self.call(mode, videos={})
             with self.assertRaisesRegex(ValueError, "VAE"):
                 self.call(mode, vae=False)
-        with self.assertRaisesRegex(ValueError, "MODEL"):
-            self.call("NOISE")
-        with self.assertRaisesRegex(RuntimeError, "unsupported"):
-            self.call("NOISE", model=object())
         with self.assertRaisesRegex(ValueError, "0.8"):
             self.call("NOISE", .9, model=object())
         self.call("SPATIAL_ONLY", 0., videos={}, vae=False)
