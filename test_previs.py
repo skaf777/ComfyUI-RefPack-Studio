@@ -314,9 +314,20 @@ class IntegrationTests(base.AutoTests):
                 self.call(mode, videos={})
             with self.assertRaisesRegex(ValueError, "VAE"):
                 self.call(mode, vae=False)
-        with self.assertRaisesRegex(ValueError, "0.8"):
-            self.call("NOISE", .9, model=object())
+        with self.assertRaisesRegex(ValueError, "between 0 and 1"):
+            self.call("NOISE", 1.01)
         self.call("SPATIAL_ONLY", 0., videos={}, vae=False)
+
+    def test_noise_strength_above_limit(self):
+        at_limit, _ = self.call("NOISE", .8)
+        for requested in (.9, 1.0):
+            with self.assertLogs(level="WARNING") as logs:
+                limited, _ = self.call("NOISE", requested)
+            self.assertTrue(any("applied: 0.8" in line for line in logs.output))
+            self.assertIn(f"requested: {requested:g}; applied: 0.8", limited.ui["text"][0])
+            base.assert_value(self, at_limit[0], limited[0])
+        self.assertNotIn("requested:", at_limit.ui["text"][0])
+        self.assertEqual(self.vae.calls, 1)
 
     def test_only_first_video_with_audio_and_images(self):
         class SpatialVAE(base.VAE):

@@ -10,8 +10,6 @@ def validate(mode, strength, factor, radius, seed):
         raise ValueError(f"Unknown previs_mode: {mode}")
     if not math.isfinite(strength) or not 0 <= strength <= 1:
         raise ValueError("previs_strength must be between 0 and 1")
-    if mode == "NOISE" and strength > 0.8:
-        raise ValueError("NOISE previs_strength must be between 0 and 0.8")
     if mode == "BLUR" and not 2 <= factor <= 8:
         raise ValueError("blur_factor must be between 2 and 8")
     if mode == "SMOOTH" and not 1 <= radius <= 4:

@@ -120,6 +120,11 @@ class MiniMaxH3ReferenceToVideoAutoCache(io.ComfyNode):
                 previs_mode="OFF", previs_strength=0.40, blur_factor=4, smooth_radius=2, noise_seed=0, model=None):
         start = time.perf_counter()
         previs_control.validate(previs_mode, previs_strength, blur_factor, smooth_radius, noise_seed)
+        noise_limit_notice = None
+        if previs_mode == "NOISE" and previs_strength > 0.8:
+            noise_limit_notice = f"NOISE strength requested: {previs_strength:g}; applied: 0.8 (maximum)"
+            logging.warning("[AutoCache] %s", noise_limit_notice)
+            previs_strength = 0.8
         mode = previs_mode if previs_strength > 0 else "OFF"
         if mode != "OFF":
             if not any(value is not None for value in (ref_videos or {}).values()):
@@ -172,6 +177,8 @@ class MiniMaxH3ReferenceToVideoAutoCache(io.ComfyNode):
             report_lines.append(f"Reason: {bypass_reason}")
         report_lines.extend(status)
         report_lines.append(f"Reused: {hits}   Encoded: {updates}")
+        if noise_limit_notice is not None:
+            report_lines.append(noise_limit_notice)
         if mode == "SPATIAL_ONLY":
             if not actual_vae.video_seen or not actual_clip.video_modified:
                 raise ValueError("SPATIAL_ONLY could not locate Video 1 in the VAE and Qwen paths")
