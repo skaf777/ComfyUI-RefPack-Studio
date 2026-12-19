@@ -173,8 +173,12 @@ class AutoTests(unittest.TestCase):
 
     def test_unknown_vae_is_bypassed(self):
         self.signature_patch.stop()
+        with self.assertRaises(autocache.CacheBypass) as raised:
+            autocache.vae_signature(self.vae)
+        self.assertIn("unsupported VAE class", str(raised.exception))
         out, _, _ = self.run_node(images={"ref_image_0": self.images["ref_image_0"]})
         self.assertIn("CACHE BYPASSED", out.ui["text"][0])
+        self.assertIn("Reason: unsupported VAE class", out.ui["text"][0])
         self.assertEqual(self.vae.calls, 1)
         self.assertEqual(list(autocache.CACHE_DIR.iterdir()), [])
         self.signature_patch.start()

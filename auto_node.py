@@ -82,13 +82,24 @@ class MiniMaxH3ReferenceToVideoAutoCache(io.ComfyNode):
                     ordinal += 1
                     refs.append((kind, f"{title} {ordinal} ({name})"))
         signature = None
+        bypass_reason = None
         if auto_cache and vae is not None and refs:
             t = time.perf_counter()
             try:
                 signature = autocache.vae_signature(vae)
+            except autocache.CacheBypass as error:
+                bypass_reason = str(error)
+                logging.warning("[AutoCache] Cache disabled: %s", bypass_reason)
             except (AttributeError, TypeError, RuntimeError, OSError, ValueError) as error:
+                bypass_reason = f"{type(error).__name__}: {error}"
                 logging.warning("[AutoCache] Cannot fingerprint VAE; running without disk cache: %s", error)
             metrics["hashing"] += time.perf_counter() - t
+        elif auto_cache and vae is None and refs:
+            bypass_reason = "no VAE connected"
+            logging.warning("[AutoCache] Cache disabled: %s", bypass_reason)
+        elif auto_cache and not refs:
+            bypass_reason = "no visual references connected"
+            logging.info("[AutoCache] Cache disabled: %s", bypass_reason)
         if vae is not None:
             actual_vae = _VAEAdapter(vae, refs, signature, metrics, status)
         else:
@@ -101,13 +112,19 @@ class MiniMaxH3ReferenceToVideoAutoCache(io.ComfyNode):
         hits = sum(line.endswith("HIT") for line in status)
         updates = sum(line.endswith(("UPDATED", "BYPASS")) for line in status)
         state = "CACHE ACTIVE" if signature is not None else "CACHE OFF" if not auto_cache else "CACHE BYPASSED"
-        report = "\n".join([state, *status, f"Reused: {hits}   Encoded: {updates}"])
+        report_lines = [state]
+        if bypass_reason is not None:
+            report_lines.append(f"Reason: {bypass_reason}")
+        report_lines.extend(status)
+        report_lines.append(f"Reused: {hits}   Encoded: {updates}")
+        report = "\n".join(report_lines)
         elapsed = time.perf_counter() - start
         image_total = sum(kind == "image" for kind, _ in refs)
         video_total = len(refs) - image_total
         image_hits = sum(line.startswith("Picture ") and line.endswith("HIT") for line in status)
         video_hits = sum(line.startswith("Video ") and line.endswith("HIT") for line in status)
-        logging.info("[AutoCache] Images %s/%s cached; Videos %s/%s cached; Hashing %.3fs; Disk %.3fs; VAE %.3fs; Qwen %.3fs; Total %.3fs",
-                     image_hits, image_total, video_hits, video_total, metrics["hashing"], metrics["disk"], metrics["vae"], metrics["qwen"], elapsed)
+        source = autocache.vae_source_path(vae) if signature is not None else None
+        logging.info("[AutoCache] Images %s/%s cached; Videos %s/%s cached; VAE source %s; Hashing %.3fs; Disk %.3fs; VAE %.3fs; Qwen %.3fs; Total %.3fs",
+                     image_hits, image_total, video_hits, video_total, source or "in-memory", metrics["hashing"], metrics["disk"], metrics["vae"], metrics["qwen"], elapsed)
         logging.info("[AutoCache] %s", report.replace("\n", "; "))
         return io.NodeOutput(*native_output.result, ui={"text": [report]})

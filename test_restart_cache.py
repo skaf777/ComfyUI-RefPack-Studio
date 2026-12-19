@@ -31,12 +31,13 @@ class Clip:
     def tokenize(self, prompt, minimax_ref_items): return None
     def encode_from_tokens_scheduled(self, tokens): return [[torch.zeros(1), {}]]
 
-weights = comfy.utils.load_torch_file(os.environ["REFPACK_H3_VAE"], safe_load=True)
-vae = comfy.sd.VAE(sd=weights)
-del weights
-autocache.CACHE_DIR = Path(os.environ["REFPACK_TEST_CACHE"])
-image = torch.full((1, 64, 64, 3), 0.5)
-out = Auto.execute(Clip(), "restart", 64, 64, 5, "max", vae, None, {"ref_image_0": image})
-report = out.ui["text"][0]
-print(report, flush=True)
-assert sys.argv[1] in report
+with torch.inference_mode():
+    weights = comfy.utils.load_torch_file(os.environ["REFPACK_H3_VAE"], safe_load=True)
+    vae = comfy.sd.VAE(sd=weights)
+    del weights
+    autocache.CACHE_DIR = Path(os.environ["REFPACK_TEST_CACHE"])
+    image = torch.full((1, 64, 64, 3), 0.5)
+    out = Auto.execute(Clip(), "restart", 64, 64, 5, "max", vae, None, {"ref_image_0": image})
+    report = out.ui["text"][0]
+    print(report, flush=True)
+    assert sys.argv[1] in report
