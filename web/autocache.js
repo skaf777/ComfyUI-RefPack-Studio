@@ -1,5 +1,6 @@
 import { app } from "../../scripts/app.js";
 import { api } from "../../scripts/api.js";
+import { migratePrevisSelectors } from "./migrate_previs_selector.js";
 
 const modeHints = {
     OFF: "Native H3. SAMPLER and SIGMAS use native_sampler and native_sigmas.",
@@ -74,6 +75,9 @@ function updateMode(node) {
 
 app.registerExtension({
     name: "RefPackStudio.AutoCache",
+    beforeConfigureGraph(graph) {
+        migratePrevisSelectors(graph);
+    },
     async beforeRegisterNodeDef(nodeType, nodeData) {
         if (nodeData.name !== "MiniMaxH3ReferenceToVideoAutoCache") return;
         const draw = nodeType.prototype.onDrawForeground;
