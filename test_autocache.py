@@ -125,6 +125,14 @@ class AutoTests(unittest.TestCase):
         self.assertEqual(self.vae.calls, 10)
         self.assertIn("Reused: 10", result2.ui["text"][0])
 
+    def test_native_source_numbers_with_lazy_mundo_link(self):
+        images = {k: self.images[k] for k in ("ref_image_2", "ref_image_4", "ref_image_8")}
+        text = "<Picture 9> <Video 1> <Picture 3> <Picture 5>"
+        for kwargs, expected in (({}, text), ({"mundo_data": None}, "<Picture 3> <Video 1> <Picture 1> <Picture 2>")):
+            clip = Clip()
+            Auto.execute(clip, text, 64, 64, 22, ref_images=images, **kwargs)
+            self.assertEqual(clip.prompt, expected)
+
     def test_independent_and_persistent(self):
         t0 = time.perf_counter()
         self.run_node()

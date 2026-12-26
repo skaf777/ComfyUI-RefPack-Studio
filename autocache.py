@@ -216,7 +216,7 @@ def synchronize(device):
         torch.cuda.synchronize(device)
 
 
-def cached_encode(vae, kind, frames, signature, metrics):
+def cached_encode(vae, kind, frames, signature, metrics, encode=None):
     start = time.perf_counter()
     key = _key(kind, frames, signature)
     metrics["hashing"] += time.perf_counter() - start
@@ -242,7 +242,7 @@ def cached_encode(vae, kind, frames, signature, metrics):
         metrics["disk"] += time.perf_counter() - start
         synchronize(vae.device)
         start = time.perf_counter()
-        latent = vae.encode(frames)
+        latent = (vae.encode if encode is None else encode)(frames)
         synchronize(vae.device)
         metrics["vae"] += time.perf_counter() - start
         if latent.ndim != 5 or latent.shape[0] != 1 or latent.shape[1] != 24:

@@ -1,13 +1,22 @@
 """AutoCache adapter around the installed native H3 conditioning node."""
 import logging
+import re
 import time
+from functools import partial
+from importlib import import_module
+from pathlib import Path
 
 import torch
+import folder_paths
 from comfy_api.latest import io
-from comfy_extras.nodes_minimax_h3 import MiniMaxH3ReferenceToVideo
+from comfy_execution.graph_utils import ExecutionBlocker
+from comfy_extras.nodes_minimax_h3 import MiniMaxH3ReferenceToVideo, align_frame_count
 
 from . import autocache
 from . import previs_control
+
+# An unresolved lazy link is passed as None. An unwired socket is omitted.
+_UNWIRED = object()
 
 
 class _VAEAdapter:
@@ -92,41 +101,97 @@ class _ClipAdapter:
             self.metrics["qwen"] += time.perf_counter() - start
 
 
+NATIVE_FILTERS = ["OFF", "BLUR", "NOISE", "SMOOTH", "SPATIAL_ONLY"]
+
+
+def effective_mode(previs_mode, previs_source):
+    if previs_source is None:
+        return previs_mode
+    if previs_source == "Mundo":
+        return "MUNDO"
+    if previs_source in ("Clay", "WorldRender"):
+        return "OFF" if previs_mode == "MUNDO" else previs_mode
+    raise ValueError(f"Unknown H3 previs source: {previs_source}")
+
+
 class MiniMaxH3ReferenceToVideoAutoCache(io.ComfyNode):
     @classmethod
     def define_schema(cls):
         schema = MiniMaxH3ReferenceToVideo.define_schema()
         schema.node_id = "MiniMaxH3ReferenceToVideoAutoCache"
         schema.display_name = "MiniMax H3 Reference to Video AutoCache"
-        schema.outputs = [io.Conditioning.Output("positive"), io.Latent.Output("latent"), io.Model.Output("model", display_name="MODEL")]
+        # A Mundo prompt can bind Picture 9 with gaps before it. Keep the nine
+        # socket names stable even when an intermediate photo is unplugged.
+        pictures = next(i for i in schema.inputs if i.id == "ref_images")
+        pictures.template = io.Autogrow.TemplateNames(
+            io.Image.Input("ref_image", optional=True), pictures.template.names, min=len(pictures.template.names))
+        schema.outputs = [io.Conditioning.Output("positive"), io.Latent.Output("latent"), io.Model.Output("model", display_name="MODEL"),
+                          io.Sampler.Output("sampler", display_name="SAMPLER"),
+                          io.Sigmas.Output("sigmas", display_name="SIGMAS")]
+        files = [f for f in folder_paths.get_filename_list("loras")
+                 if f.lower().endswith(".safetensors") and "mundo" in Path(f).name.lower()]
+        default = next((f for f in files if Path(f).name.lower() == "mundo_lora.safetensors"), None)
+        choices = files or ["mundo_lora.safetensors"]
         schema.inputs.append(io.Boolean.Input("auto_cache", display_name="Auto Cache", default=True))
         schema.inputs.extend([
-            io.Combo.Input("previs_mode", options=["OFF", "BLUR", "NOISE", "SMOOTH", "SPATIAL_ONLY"], default="OFF"),
+            io.Combo.Input("previs_mode", options=[*NATIVE_FILTERS, "MUNDO"], default="OFF",
+                           tooltip="MUNDO uses ref_video_0 + MUNDO_DATA, source-numbered pictures and the Mundo sampler. Width, height and length set the output."),
             io.Float.Input("previs_strength", default=0.40, min=0.0, max=1.0, step=0.05),
             io.Int.Input("blur_factor", default=4, min=2, max=8),
             io.Int.Input("smooth_radius", default=2, min=1, max=4),
             io.Int.Input("noise_seed", default=0, min=0, max=2**63-1),
             io.Model.Input("model", optional=True),
+            io.Custom("MUNDO_DATA").Input("mundo_data", display_name="MUNDO_DATA", optional=True, lazy=True,
+                                          tooltip="Connect MUNDO_DATA from the node supplying ref_video_0."),
+            io.Combo.Input("mundo_lora", display_name="Mundo LoRA", options=choices, default=default or choices[0], optional=True),
+            io.Float.Input("mundo_strength", display_name="Mundo LoRA strength", default=1.0, min=0.0, max=2.0, step=0.05, optional=True,
+                           tooltip="Scales the adapter and its subject reference embedding together. 0 bypasses both; 1 uses the trained weights."),
+            io.Sampler.Input("native_sampler", optional=True, lazy=True, tooltip="Sampler for every mode except MUNDO. Existing native workflows can keep their direct sampler connection."),
+            io.Sigmas.Input("native_sigmas", optional=True, lazy=True, tooltip="Scheduler output for every mode except MUNDO."),
+            io.String.Input("previs_source", display_name="Previs source", optional=True, force_input=True,
+                            tooltip="Optional Branch selection: Clay, WorldRender or Mundo."),
         ])
         return schema
 
     @classmethod
     def fingerprint_inputs(cls, **kwargs):
+        if ("previs_source" in kwargs or kwargs.get("previs_mode", "OFF") in ("MUNDO", None)) and kwargs.get("mundo_strength", 1.0) and kwargs.get("mundo_lora"):
+            path = folder_paths.get_full_path("loras", kwargs["mundo_lora"])
+            if path:
+                stat = Path(path).stat()
+                return (autocache.EPOCH, path, stat.st_mtime_ns, stat.st_size)
         return autocache.EPOCH
+
+    @classmethod
+    def validate_inputs(cls, mundo_lora=None):
+        # Only the active Mundo branch needs a checkpoint. It validates the
+        # registered path and checkpoint contents at the point of use.
+        return True
+
+    @classmethod
+    def check_lazy_status(cls, previs_mode="OFF", previs_source=None, **kwargs):
+        previs_mode = effective_mode(previs_mode, previs_source)
+        names = ("mundo_data",) if previs_mode == "MUNDO" else ("native_sampler", "native_sigmas")
+        return [name for name in names if name in kwargs and kwargs[name] is None]
 
     @classmethod
     def execute(cls, clip, prompt, width, height, length, ref_image_size="match", vae=None, audio_vae=None,
                 ref_images=None, ref_videos=None, ref_video_audios=None, ref_audios=None, auto_cache=True,
-                previs_mode="OFF", previs_strength=0.40, blur_factor=4, smooth_radius=2, noise_seed=0, model=None):
+                previs_mode="OFF", previs_strength=0.40, blur_factor=4, smooth_radius=2, noise_seed=0, model=None,
+                mundo_data=_UNWIRED, mundo_lora=None, mundo_strength=1.0, native_sampler=None, native_sigmas=None,
+                previs_source=None):
         start = time.perf_counter()
-        previs_control.validate(previs_mode, previs_strength, blur_factor, smooth_radius, noise_seed)
+        previs_mode = effective_mode(previs_mode, previs_source)
+        mundo = previs_mode == "MUNDO"
+        if not mundo:
+            previs_control.validate(previs_mode, previs_strength, blur_factor, smooth_radius, noise_seed)
         noise_limit_notice = None
         if previs_mode == "NOISE" and previs_strength > 0.8:
             noise_limit_notice = f"NOISE strength requested: {previs_strength:g}; applied: 0.8 (maximum)"
             logging.warning("[AutoCache] %s", noise_limit_notice)
             previs_strength = 0.8
-        mode = previs_mode if previs_strength > 0 else "OFF"
-        if mode != "OFF":
+        mode = previs_mode if mundo or previs_strength > 0 else "OFF"
+        if mode != "OFF" and not mundo:
             if not any(value is not None for value in (ref_videos or {}).values()):
                 raise ValueError(f"{mode} requires a connected Video 1")
             if vae is None:
@@ -159,12 +224,58 @@ class MiniMaxH3ReferenceToVideoAutoCache(io.ComfyNode):
         elif auto_cache and not refs:
             bypass_reason = "no visual references connected"
             logging.info("[AutoCache] Cache disabled: %s", bypass_reason)
+        if mundo:
+            import nodes
+            provider = nodes.NODE_CLASS_MAPPINGS.get("SpatialDirectorMundoPrevis")
+            if provider is None:
+                raise ValueError("MUNDO requires SpatialDirector Mundo Previs. Enable the SpatialDirector pack.")
+            pipeline = import_module(".pipeline", provider.__module__.rpartition(".")[0])
+            encode = partial(pipeline.conditioning.posterior, vae)
+
+            def encode_reference(kind, label, frames):
+                if signature is None:
+                    latent, state = encode(frames), "BYPASS"
+                else:
+                    # The native VAE encodes the same pixels differently. Mundo samples
+                    # the posterior with a private seed and performs an fp16 round trip.
+                    profile = {"vae": signature, "encoder": "mundo-posterior-seed42-fp16-v1"}
+                    latent, state = autocache.cached_encode(vae, kind, frames, profile, metrics, encode)
+                status.append(f"{label}: {state}")
+                return latent
+
+            pictures = {f"picture_{int(k.rsplit('_', 1)[1]) + 1}": v
+                        for k, v in (ref_images or {}).items() if v is not None}
+            branch, positive, latent, sampler, sigmas = pipeline.prepare(
+                model, clip, vae, (ref_videos or {}).get("ref_video_0"), None if mundo_data is _UNWIRED else mundo_data, prompt,
+                pictures, mundo_lora, mundo_strength, encode_reference, width=width, height=height, length=length)
+            report_lines = [f"MUNDO | {width}x{height} | {align_frame_count(max(5, length))} frames | 24 fps", f"LoRA: {mundo_lora} | strength={mundo_strength:g}" if mundo_strength else "LoRA: OFF",
+                            "CACHE ACTIVE" if signature is not None else f"CACHE BYPASSED: {bypass_reason}" if bypass_reason else "CACHE OFF", *status]
+            unused = [k for k, v in (ref_videos or {}).items() if k != "ref_video_0" and v is not None]
+            unused.extend(k for group in (ref_video_audios, ref_audios) for k, v in (group or {}).items() if v is not None)
+            if unused:
+                report_lines.append("Inactive references in MUNDO: " + ", ".join(unused))
+            report = "\n".join(report_lines)
+            logging.info("[AutoCache] %s", report.replace("\n", "; "))
+            return io.NodeOutput(positive, latent, branch, sampler, sigmas, ui={"text": [report]})
         if vae is not None:
             actual_vae = _VAEAdapter(vae, refs, signature, metrics, status, mode, previs_strength, blur_factor, smooth_radius, noise_seed)
         else:
             actual_vae = None
             status = [f"{label}: NO VAE" for _, label in refs]
         actual_clip = _ClipAdapter(clip, metrics, mode, previs_strength)
+        if mundo_data is not _UNWIRED:
+            # Keep authored scene picture numbers when switching a Mundo graph
+            # to native H3, which numbers only connected images in input order.
+            connected = [name for name, image in (ref_images or {}).items() if image is not None]
+            numbers = {int(name.rsplit("_", 1)[1]) + 1: i for i, name in enumerate(connected, 1)}
+
+            def native_picture(match):
+                source = int(match[1])
+                if source not in numbers:
+                    raise ValueError(f"Prompt uses unconnected Picture {source}")
+                return f"<Picture {numbers[source]}>"
+
+            prompt = re.sub(r"<Picture\s+(\d+)>", native_picture, prompt, flags=re.I)
         native_output = MiniMaxH3ReferenceToVideo.execute(
             actual_clip, prompt, width, height, length, ref_image_size,
             actual_vae, audio_vae, ref_images, ref_videos, ref_video_audios, ref_audios,
@@ -203,4 +314,6 @@ class MiniMaxH3ReferenceToVideoAutoCache(io.ComfyNode):
         logging.info("[AutoCache] Images %s/%s cached; Videos %s/%s cached; VAE source %s; Hashing %.3fs; Disk %.3fs; VAE %.3fs; Qwen %.3fs; Total %.3fs",
                      image_hits, image_total, video_hits, video_total, source or "in-memory", metrics["hashing"], metrics["disk"], metrics["vae"], metrics["qwen"], elapsed)
         logging.info("[AutoCache] %s", report.replace("\n", "; "))
-        return io.NodeOutput(*native_output.result, model, ui={"text": [report]})
+        sampler = native_sampler if native_sampler is not None else ExecutionBlocker("Connect native_sampler to use AutoCache's SAMPLER output in native mode.")
+        sigmas = native_sigmas if native_sigmas is not None else ExecutionBlocker("Connect native_sigmas to use AutoCache's SIGMAS output in native mode.")
+        return io.NodeOutput(*native_output.result, model, sampler, sigmas, ui={"text": [report]})

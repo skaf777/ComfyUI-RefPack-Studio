@@ -25,7 +25,19 @@ The console reports per-reference status and wall times for hashing, disk, VAE, 
 
 ### Previs control
 
-The existing AutoCache node has `previs_mode` (OFF by default), `previs_strength` (0.40, range 0–1), `blur_factor` (4, range 2–8), `smooth_radius` (2, range 1–4), `noise_seed` (0), and an optional MODEL input and third MODEL output. The original positive and latent outputs remain at positions 0 and 1. OFF or strength 0 follows the native path and passes the MODEL object through unchanged; an unconnected MODEL yields None.
+The H3 Base Studio switch workflow uses the standard ComfyUI **Branch** node at **#751**. Choose **Clay**, **WorldRender** or **Mundo** there. Its text output drives the optional `previs_source` input on AutoCache. Selecting Mundo also switches the first pass to the clean model, Mundo guide, conditioning and sampler. Set the LoRA file and strength on AutoCache. Clay and WorldRender keep the native previs filter configured there.
+
+Select **MUNDO** in `previs_mode` for the SpatialDirector Mundo pipeline. Connect the two outputs of SpatialDirector Mundo Previs to `ref_video_0` and `MUNDO_DATA`. Connect the clean H3 model, Qwen CLIP, video VAE and prompt. Use the original picture numbers: Picture 3 goes to `ref_image_2`, Picture 9 to `ref_image_8`. Mundo uses a 640×480, 124-frame proxy at 24 fps. Its Qwen and VAE order is proxy, context pictures, subject pictures. Additional video and audio references are inactive in this mode.
+
+Choose **Mundo LoRA** and set **Mundo LoRA strength**. At 1 the trained adapter and subject embedding are applied at full strength. At 0 both are bypassed. Auto Cache reuses the sampled Mundo VAE latents across strength and prompt changes. Native H3 has a separate cache profile.
+
+Set the output width, height and length directly on AutoCache in every mode. Width and height use 32-pixel increments. H3 uses 5, 22, 39, … frames at 24 fps. For a shorter Mundo output, the guide ends at the requested frame count. For a longer output, proxy guidance covers the first 124 frames. **Reference photo size** appears in native modes and controls how reference photos are scaled before encoding.
+
+With `MUNDO_DATA` connected, picture tags keep their original socket numbers in every mode. A prompt can refer to Picture 9 even when earlier sockets are empty. In a native workflow without this connection, H3 numbers the connected pictures consecutively.
+
+Connect AutoCache's `MODEL` and `positive` to the guider, and `latent`, `SAMPLER` and `SIGMAS` to SamplerCustomAdvanced. MUNDO supplies the paired Mundo sampler and 32-step schedule. To switch the same graph back to native sampling, connect the regular sampler and scheduler to `native_sampler` and `native_sigmas`. Existing workflows with direct sampler connections can keep using them in all native modes.
+
+The existing AutoCache node has `previs_mode` (OFF by default), `previs_strength` (0.40, range 0–1), `blur_factor` (4, range 2–8), `smooth_radius` (2, range 1–4), `noise_seed` (0), and an optional MODEL input and third MODEL output. The original positive and latent outputs remain at positions 0 and 1. In native modes, setting `previs_strength` to 0 disables the previs filter. In MUNDO, setting `Mundo LoRA strength` to 0 still uses Mundo conditioning and its sampler.
 
 BLUR blends the first connected video's VAE latent with a per-frame spatial low-pass after the original latent is cached. Strength 0.4 retains 60% of the original latent in this blend, not a measured influence on the generated result. SMOOTH filters only the first video's prepared RGB before VAE encoding with a per-frame edge-aware filter (color sigma 0.08, spatial sigma max(radius/1.5, 0.5), batches of 8). Its filtered pixels get their own ordinary cache entry. Both leave the Qwen presentation and other references unchanged; they require a video VAE and Video 1. Neither changes duration or temporal filtering. Actual output quality has not been evaluated.
 

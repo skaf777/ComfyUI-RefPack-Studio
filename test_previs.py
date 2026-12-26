@@ -273,8 +273,9 @@ class IntegrationTests(base.AutoTests):
         schema.validate()
         self.assertEqual([x.id for x in schema.inputs[:len(native.inputs)]], [x.id for x in native.inputs])
         self.assertEqual([x.id for x in schema.inputs[len(native.inputs):]],
-                         ["auto_cache", "previs_mode", "previs_strength", "blur_factor", "smooth_radius", "noise_seed", "model"])
-        self.assertEqual([x.id for x in schema.outputs], ["positive", "latent", "model"])
+                         ["auto_cache", "previs_mode", "previs_strength", "blur_factor", "smooth_radius", "noise_seed", "model",
+                           "mundo_data", "mundo_lora", "mundo_strength", "native_sampler", "native_sigmas", "previs_source"])
+        self.assertEqual([x.id for x in schema.outputs], ["positive", "latent", "model", "sampler", "sigmas"])
         model = object()
         off, _ = self.call(model=model)
         zero, _ = self.call("NOISE", 0, model=model)
@@ -287,6 +288,21 @@ class IntegrationTests(base.AutoTests):
         import execution
         merged, _, _ = execution.get_output_from_returns([no_model], Auto)
         self.assertEqual(merged[2], [None])
+
+    def test_native_sampling_is_preserved_when_switching_modes(self):
+        sampler, sigmas = object(), torch.tensor([1., .4, 0.])
+        for mode in ("OFF", "BLUR", "NOISE", "SMOOTH", "SPATIAL_ONLY"):
+            result, _ = self.call(mode, native_sampler=sampler, native_sigmas=sigmas,
+                                  mundo_lora="removed-file.safetensors", mundo_strength=.65)
+            self.assertIs(result[3], sampler)
+            self.assertIs(result[4], sigmas)
+        lazy = dict(mundo_data=None, native_sampler=None, native_sigmas=None)
+        self.assertEqual(Auto.check_lazy_status("MUNDO", **lazy), ["mundo_data"])
+        self.assertEqual(Auto.check_lazy_status("OFF", **lazy), ["native_sampler", "native_sigmas"])
+        self.assertEqual(Auto.check_lazy_status("BLUR", previs_source="Mundo", **lazy), ["mundo_data"])
+        for source in ("Clay", "WorldRender"):
+            self.assertEqual(Auto.check_lazy_status("MUNDO", previs_source=source, **lazy),
+                             ["native_sampler", "native_sigmas"])
 
     def test_selected_video_and_cache(self):
         video = {"ref_video_0": None, "ref_video_1": torch.rand(5, 32, 32, 3),
