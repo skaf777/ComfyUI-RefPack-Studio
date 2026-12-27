@@ -191,6 +191,45 @@ class AutoTests(unittest.TestCase):
         self.assertEqual(list(autocache.CACHE_DIR.iterdir()), [])
         self.signature_patch.start()
 
+    def test_registered_crisp_encoder_cache_and_invalidation(self):
+        import types
+        from refpack_studio.auto_node import _reference_encoder
+
+        module = types.ModuleType("test_crisp_loader")
+        exec("class CrispVAEWrapper:\n"
+             " def __init__(self, encoder): self._enc_vae = encoder\n"
+             " def encode(self, frames): return self._enc_vae.encode(frames)\n"
+             "class MiniMaxH3CrispVAELoader: pass\n", module.__dict__)
+        registry = types.SimpleNamespace(NODE_CLASS_MAPPINGS={"MiniMaxH3CrispVAELoader": module.MiniMaxH3CrispVAELoader})
+        with patch.dict(sys.modules, {module.__name__: module, "nodes": registry}):
+            wrapper = module.CrispVAEWrapper(self.vae)
+            self.assertIs(_reference_encoder(wrapper), self.vae)
+            images = {k: self.images[k] for k in list(self.images)[:3]}
+            cold, _, _ = self.run_node(images=images, videos=self.video, vae=wrapper)
+            warm, _, _ = self.run_node("new prompt", images=images, videos=self.video, vae=wrapper)
+            off, _, _ = self.run_node(images=images, videos=self.video, vae=wrapper, enabled=False)
+            self.assertIn("Reused: 0   Encoded: 4", cold.ui["text"][0])
+            self.assertIn("Reused: 4   Encoded: 0", warm.ui["text"][0])
+            assert_value(self, cold[0], off[0])
+            assert_value(self, cold[0][0][1]["minimax_refs"], warm[0][0][1]["minimax_refs"])
+            images = dict(images, ref_image_1=torch.rand(1, 32, 32, 3))
+            changed, _, _ = self.run_node(images=images, videos=self.video, vae=wrapper)
+            self.assertIn("Reused: 3   Encoded: 1", changed.ui["text"][0])
+            video = {"ref_video_0": torch.rand(23, 32, 32, 3)}
+            changed, _, _ = self.run_node(images=images, videos=video, vae=wrapper)
+            self.assertIn("Reused: 3   Encoded: 1", changed.ui["text"][0])
+            with torch.no_grad():
+                self.vae.first_stage_model.weight.fill_(2)
+            changed, _, _ = self.run_node(images=images, videos=video, vae=wrapper)
+            self.assertIn("Reused: 0   Encoded: 4", changed.ui["text"][0])
+            wrapper.encode = lambda frames: self.vae.encode(frames)
+            with self.assertRaisesRegex(autocache.CacheBypass, "overridden"):
+                _reference_encoder(wrapper)
+            with self.assertRaisesRegex(autocache.CacheBypass, "no H3 encoder"):
+                _reference_encoder(module.CrispVAEWrapper(None))
+            registry.NODE_CLASS_MAPPINGS.clear()
+            self.assertIs(_reference_encoder(wrapper), wrapper)
+
     def test_no_vae_and_concurrent_cache(self):
         clip = Clip()
         result = Auto.execute(clip, "untouched", 64, 64, 5, "max", None, None,

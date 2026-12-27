@@ -1,6 +1,7 @@
 """AutoCache adapter around the installed native H3 conditioning node."""
 import logging
 import re
+import sys
 import time
 from functools import partial
 from importlib import import_module
@@ -17,6 +18,24 @@ from . import previs_control
 
 # An unresolved lazy link is passed as None. An unwired socket is omitted.
 _UNWIRED = object()
+
+
+def _reference_encoder(vae):
+    """Resolve only the wrapper exported by the registered CrispVAE loader."""
+    if type(vae).__name__ != "CrispVAEWrapper":
+        return vae
+    # ComfyUI imports custom nodes under installation-specific module names.
+    registry = getattr(sys.modules.get("nodes"), "NODE_CLASS_MAPPINGS", {})
+    loader = registry.get("MiniMaxH3CrispVAELoader")
+    module = sys.modules.get(getattr(loader, "__module__", ""))
+    if module is None or type(vae) is not getattr(module, "CrispVAEWrapper", None):
+        return vae
+    if "encode" in vars(vae) or "_encoder" in vars(vae):
+        raise autocache.CacheBypass("CrispVAE encoding was overridden")
+    encoder = vars(vae).get("_enc_vae")
+    if encoder is None:
+        raise autocache.CacheBypass("CrispVAE has no H3 encoder. Select a crispvae_enc file.")
+    return encoder
 
 
 class _VAEAdapter:
@@ -210,7 +229,11 @@ class MiniMaxH3ReferenceToVideoAutoCache(io.ComfyNode):
         if auto_cache and vae is not None and refs:
             t = time.perf_counter()
             try:
-                signature = autocache.vae_signature(vae)
+                # Fingerprint and encode with the same object. Preserve the wrapper
+                # on validation failure and leave the separate Mundo path alone.
+                encoder = vae if mundo else _reference_encoder(vae)
+                signature = autocache.vae_signature(encoder)
+                vae = encoder
             except autocache.CacheBypass as error:
                 bypass_reason = str(error)
                 logging.warning("[AutoCache] Cache disabled: %s", bypass_reason)
