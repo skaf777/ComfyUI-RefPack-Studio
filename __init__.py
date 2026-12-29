@@ -95,9 +95,27 @@ class RefPackBuilder(io.ComfyNode):
         return io.NodeOutput(str(path), reference_map)
 
 
+class RefPackPrompt(io.ComfyNode):
+    @classmethod
+    def define_schema(cls):
+        return io.Schema(
+            node_id="RefPackStudioPrompt",
+            display_name="RefPack Prompt",
+            category="RefPack Studio",
+            description="Paste a SceneForge prompt from the clipboard and see its take and cast.",
+            inputs=[io.String.Input("prompt", default="", multiline=True, socketless=True,
+                                    dynamic_prompts=False, placeholder="Текст рефпака")],
+            outputs=[io.String.Output("prompt")],
+        )
+
+    @classmethod
+    def execute(cls, prompt):
+        return io.NodeOutput(prompt)
+
+
 class RefPackStudioExtension(ComfyExtension):
     async def get_node_list(self):
-        return [RefPackBuilder, MiniMaxH3ReferenceToVideoAutoCache]
+        return [RefPackBuilder, MiniMaxH3ReferenceToVideoAutoCache, RefPackPrompt]
 
 
 async def comfy_entrypoint():

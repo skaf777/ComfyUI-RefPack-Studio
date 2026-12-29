@@ -1,0 +1,159 @@
+import { app } from "../../scripts/app.js";
+
+const title = "RefPack Prompt";
+const openTag = "[TAKE PACKET JSON]";
+const closeTag = "[/TAKE PACKET JSON]";
+
+function describePrompt(text) {
+    const start = text.indexOf(openTag);
+    let json = text.trim();
+    if (start >= 0) {
+        const end = text.indexOf(closeTag, start + openTag.length);
+        if (end < 0) return { info: "Блок TAKE PACKET JSON не закончен." };
+        if (text.indexOf(openTag, start + openTag.length) >= 0) {
+            return { info: "Найдено несколько дублей. Вставьте один рефпак." };
+        }
+        json = text.slice(start + openTag.length, end);
+    } else if (!json.startsWith("{")) {
+        return { info: json ? "В тексте нет блока TAKE PACKET JSON." : "Рефпак ещё не загружен." };
+    }
+
+    let packet;
+    try {
+        packet = JSON.parse(json);
+    } catch {
+        return { info: "Ошибка в TAKE PACKET JSON. Проверьте текст пакета." };
+    }
+
+    const { scene_id, shot_id, take_id, duration_s } = packet ?? {};
+    const take = typeof take_id === "string" ? take_id : "";
+    const shot = typeof shot_id === "string" ? shot_id : "";
+    const takeNumber = take.match(/(?:^|-)t(\d+)$/i)?.[1];
+    const heading = [
+        shot && `Кадр ${shot.replace(/^shot-/i, "")}`,
+        takeNumber ? `Дубль ${takeNumber}` : take,
+    ].filter(Boolean).join(" · ");
+    const info = [
+        scene_id, take || "Нет take_id", Number.isFinite(duration_s) && `${duration_s} с`,
+    ].filter(Boolean).join(" · ");
+
+    const entries = packet?.resolved_spatial_scene?.characters ?? packet?.characters;
+    let cast = "Нет данных о персонажах";
+    if (Array.isArray(entries)) {
+        const names = entries
+            .filter(c => c && c.present_in_take !== false && (c.subject_type ?? "HUMAN") !== "OBJECT")
+            .map(c => [c.picture, c.name || c.char_id].filter(Boolean).join(" "))
+            .filter(Boolean);
+        cast = names.join(" · ") || "Нет персонажей в дубле";
+    }
+    return { heading, info, cast, entries };
+}
+
+function dialoguePreview(text, entries) {
+    const beforePacket = text.split(openTag, 1)[0];
+    const take = beforePacket.split("[TAKE PROMPT]").at(-1);
+    const lines = take.split(/\r?\n/).map(line => line.trim());
+    const previews = [];
+    let speaker = "";
+    for (let i = 0; i < lines.length; i++) {
+        const who = lines[i].match(/^SPEAKER\s*:\s*(.*)$/i);
+        if (who) {
+            const label = who[1].replace(/\.$/, "").trim();
+            const picture = label.match(/^<Picture \d+>/i)?.[0];
+            const named = picture && label.slice(picture.length).replace(/^[\s—–:-]+/, "");
+            const character = picture && Array.isArray(entries) && entries.find(c => c?.picture === picture && c.subject_type !== "OBJECT");
+            speaker = named || character?.name || label;
+            continue;
+        }
+        const dialogue = lines[i].match(/^DIALOGUE(?:\s*\|.*?)?\s*:(?=\s|["«“]|$)\s*(.*)$/i);
+        if (!dialogue) continue;
+        // SceneForge also exports the quotation on the line after the timing.
+        const next = lines[i + 1] ?? "";
+        const content = dialogue[1] || (/^["«“]/.test(next) ? next : "");
+        if (/^(?:none|no dialogue|нет реплик)[.!]?$/i.test(content)) continue;
+        const quote = content.replace(/^["«“]|["»”]$/g, "").trim();
+        if (!quote) continue;
+        const words = quote.split(/\s+/);
+        const short = words.length > 2 ? words.slice(0, 2).join(" ").replace(/[.,;:…]+$/, "") + "…" : quote;
+        previews.push({ label: `${speaker || "Реплика"} — «${short}»`, quote });
+    }
+    return previews;
+}
+
+app.registerExtension({
+    name: "RefPackStudio.Prompt",
+    nodeCreated(node) {
+        if (node.comfyClass !== "RefPackStudioPrompt") return;
+        const prompt = node.widgets.find(w => w.name === "prompt");
+        const panel = document.createElement("div");
+        panel.style.cssText = "box-sizing:border-box;overflow:auto;color:var(--input-text);font:13px/1.45 sans-serif;overflow-wrap:anywhere";
+        const paste = document.createElement("button");
+        paste.type = "button";
+        paste.textContent = "Загрузить из буфера";
+        paste.style.cssText = "cursor:pointer;padding:4px 12px;border:1px solid var(--border-color);border-radius:5px;background:var(--comfy-input-bg);color:inherit";
+        const info = document.createElement("div");
+        info.style.cssText = "margin-top:5px;font-weight:600";
+        const cast = document.createElement("div");
+        const speech = document.createElement("div");
+        speech.style.fontStyle = "italic";
+        const notice = document.createElement("div");
+        notice.setAttribute("role", "status");
+        panel.append(paste, notice, info, speech, cast);
+        node.addDOMWidget("take_info", "refpack_info", panel, {
+            serialize: false, getMinHeight: () => 132, getMaxHeight: () => 132,
+        });
+        node.setSize([Math.max(node.size[0], 470), Math.max(node.size[1], 350)]);
+
+        let lastText;
+        function refresh() {
+            const text = prompt.value ?? "";
+            if (text === lastText) return;
+            lastText = text;
+            const summary = describePrompt(text);
+            node.title = summary.heading ? `${title} · ${summary.heading}` : title;
+            info.textContent = summary.info;
+            cast.textContent = summary.cast ?? "";
+            speech.replaceChildren();
+            for (const { label, quote } of dialoguePreview(text, summary.entries)) {
+                const line = document.createElement("div");
+                line.textContent = label;
+                line.title = quote;
+                speech.append(line);
+            }
+            notice.textContent = "";
+            node.setDirtyCanvas(true, true);
+        }
+        const changed = prompt.callback;
+        prompt.callback = function (...args) {
+            const result = changed?.apply(this, args);
+            refresh();
+            return result;
+        };
+        const configured = node.onConfigure;
+        node.onConfigure = function (...args) {
+            const result = configured?.apply(this, args);
+            lastText = undefined;
+            refresh();
+            return result;
+        };
+        paste.addEventListener("click", async () => {
+            let text;
+            try {
+                text = await navigator.clipboard.readText();
+            } catch {
+                notice.textContent = "Нет доступа к буферу. В поле промпта нажмите Ctrl+A, затем Ctrl+V.";
+                return;
+            }
+            if (!text.trim()) {
+                notice.textContent = "В буфере нет текста.";
+                return;
+            }
+            node.graph?.beforeChange();
+            prompt.value = text;
+            notice.textContent = "";
+            refresh();
+            node.graph?.afterChange();
+        });
+        refresh();
+    },
+});
