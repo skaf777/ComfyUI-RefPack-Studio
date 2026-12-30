@@ -17,6 +17,8 @@ A compatible ComfyUI installation and MiniMax H3 video VAE are required. No extr
 
 Add **RefPack Studio → RefPack Prompt** and connect its `prompt` output to a STRING input. **Загрузить из буфера** replaces the text with the current clipboard contents. The node shows the SceneForge take ID, duration, and present characters with their Picture tags. For a `SPEAKER` and `DIALOGUE` pair in the take prompt, it displays the speaker and the first two words. Hover over the preview for the full line. The workflow stores and outputs the complete prompt, including the packet JSON.
 
+If the browser blocks clipboard access, the button focuses a paste field. Press **Ctrl+V** or choose **Paste** there to replace the entire prompt.
+
 ## AutoCache
 
 Restart ComfyUI, replace the native MiniMax H3 Reference to Video node with the AutoCache node, and reconnect the same inputs and outputs. `Auto Cache` defaults to ON. The Cache Status panel maps connected sockets to the native Picture/Video ordinals and reports HIT, UPDATED or BYPASS. `Clear Cache` removes only this extension's automatic cache files and invalidates the node's ComfyUI graph cache. OFF delegates the same native algorithm without reading or writing the disk cache. ComfyUI may reuse the entire node output when its inputs are unchanged, such as when only a downstream seed changes.

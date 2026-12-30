@@ -98,17 +98,26 @@ app.registerExtension({
         speech.style.fontStyle = "italic";
         const notice = document.createElement("div");
         notice.setAttribute("role", "status");
-        panel.append(paste, notice, info, speech, cast);
+        const pasteField = document.createElement("textarea");
+        pasteField.hidden = true;
+        pasteField.rows = 1;
+        pasteField.placeholder = "Вставьте текст рефпака";
+        pasteField.setAttribute("aria-label", pasteField.placeholder);
+        pasteField.style.cssText = "width:100%;box-sizing:border-box;resize:none";
+        panel.append(paste, notice, pasteField, info, speech, cast);
         node.addDOMWidget("take_info", "refpack_info", panel, {
             serialize: false, getMinHeight: () => 132, getMaxHeight: () => 132,
         });
         node.setSize([Math.max(node.size[0], 470), Math.max(node.size[1], 350)]);
 
         let lastText;
+        let readAttempt = 0;
         function refresh() {
             const text = prompt.value ?? "";
             if (text === lastText) return;
             lastText = text;
+            readAttempt++;
+            pasteField.hidden = true;
             const summary = describePrompt(text);
             node.title = summary.heading ? `${title} · ${summary.heading}` : title;
             info.textContent = summary.info;
@@ -136,23 +145,50 @@ app.registerExtension({
             refresh();
             return result;
         };
-        paste.addEventListener("click", async () => {
-            let text;
-            try {
-                text = await navigator.clipboard.readText();
-            } catch {
-                notice.textContent = "Нет доступа к буферу. В поле промпта нажмите Ctrl+A, затем Ctrl+V.";
-                return;
-            }
+        function replacePrompt(text) {
             if (!text.trim()) {
                 notice.textContent = "В буфере нет текста.";
                 return;
             }
-            node.graph?.beforeChange();
-            prompt.value = text;
             notice.textContent = "";
+            pasteField.hidden = true;
+            if (text === prompt.value) return;
+            node.graph?.beforeChange?.();
+            prompt.value = text;
             refresh();
-            node.graph?.afterChange();
+            node.graph?.afterChange?.();
+        }
+        pasteField.addEventListener("paste", event => {
+            event.preventDefault();
+            event.stopPropagation();
+            readAttempt++;
+            replacePrompt(event.clipboardData?.getData("text/plain") ?? "");
+        });
+        paste.addEventListener("click", async () => {
+            const attempt = ++readAttempt;
+            let reason;
+            if (!window.isSecureContext) {
+                reason = "Для чтения в один клик откройте ComfyUI через HTTPS или localhost.";
+            } else if (typeof navigator.clipboard?.readText !== "function") {
+                reason = "Этот браузер не поддерживает чтение буфера кнопкой.";
+            } else {
+                let text;
+                try {
+                    text = await navigator.clipboard.readText();
+                } catch (error) {
+                    reason = !document.hasFocus() ? "Вкладка ComfyUI потеряла фокус."
+                        : error.name === "NotAllowedError" ? "Браузер не разрешил чтение буфера кнопкой."
+                        : "Браузеру не удалось прочитать буфер.";
+                }
+                if (attempt !== readAttempt) return;
+                if (!reason) {
+                    replacePrompt(text);
+                    return;
+                }
+            }
+            notice.textContent = reason + " Нажмите Ctrl+V или выберите «Вставить» в поле ниже.";
+            pasteField.hidden = false;
+            pasteField.focus();
         });
         refresh();
     },
