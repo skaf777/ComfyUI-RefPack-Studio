@@ -401,7 +401,7 @@ app.registerExtension({
             const attempt = ++readAttempt;
             let reason;
             if (!window.isSecureContext) {
-                reason = "По сетевому адресу браузер не даёт кнопке читать буфер.";
+                reason = `Браузер не даёт кнопке читать буфер на адресе ${location.origin}. Один раз откройте chrome://flags/#unsafely-treat-insecure-origin-as-secure, впишите этот адрес, выберите Enabled и перезапустите браузер.`;
             } else if (typeof navigator.clipboard?.readText !== "function") {
                 reason = "Этот браузер не поддерживает чтение буфера кнопкой.";
             } else {
@@ -410,7 +410,7 @@ app.registerExtension({
                     text = await navigator.clipboard.readText();
                 } catch (error) {
                     reason = !document.hasFocus() ? "Вкладка ComfyUI потеряла фокус."
-                        : error.name === "NotAllowedError" ? "Браузер запретил этой странице читать буфер. Разрешить можно в настройках сайта, значок слева от адреса страницы."
+                        : error.name === "NotAllowedError" ? `Браузер запретил ${location.origin} читать буфер. Один раз нажмите на значок слева от адреса страницы, откройте настройки сайта, «Буфер обмена», выберите «Разрешить» и обновите страницу.`
                         : "Браузеру не удалось прочитать буфер.";
                 }
                 if (attempt !== readAttempt) return;
@@ -419,7 +419,7 @@ app.registerExtension({
                     return;
                 }
             }
-            notice.textContent = reason + " Сейчас нажмите Ctrl+V в поле ниже. Для «Следующего дубля» буфер не нужен.";
+            notice.textContent = reason + " После этого хватит одного клика. Сейчас нажмите Ctrl+V в поле ниже.";
             addressRow.style.display = "none";
             pasteField.hidden = false;
             pasteField.focus();
