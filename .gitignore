@@ -4,3 +4,4 @@ cache/
 refpacks/
 *.safetensors
 .refpack-*.tmp
+forge_address.txt

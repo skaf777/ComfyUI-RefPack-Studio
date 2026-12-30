@@ -81,8 +81,10 @@ function dialoguePreview(text, entries) {
     return previews;
 }
 
-async function forge(action, body = {}) {
-    const response = await api.fetchApi(`/refpack_studio/forge/${action}`, {
+const forge = (action, body) => post(`forge/${action}`, body);
+
+async function post(path, body = {}) {
+    const response = await api.fetchApi(`/refpack_studio/${path}`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
     const data = await response.json().catch(() => ({}));
@@ -144,7 +146,18 @@ app.registerExtension({
         const paste = button("Загрузить из буфера");
         const buttons = document.createElement("div");
         buttons.style.cssText = "display:flex;flex-wrap:wrap;gap:6px";
-        buttons.append(next, run, paste);
+        const address = button("Адрес Кузни");
+        buttons.append(next, run, paste, address);
+        const addressRow = document.createElement("div");
+        addressRow.style.cssText = "display:none;gap:6px;margin-top:6px";
+        const addressField = document.createElement("input");
+        addressField.type = "text";
+        addressField.placeholder = "192.168.1.10";
+        addressField.setAttribute("aria-label", "Адрес Кузни");
+        addressField.style.cssText = "flex:1;min-width:0;padding:4px 8px;border:1px solid var(--border-color);border-radius:5px;background:var(--comfy-input-bg);color:inherit";
+        const find = button("Найти");
+        const save = button("Сохранить");
+        addressRow.append(addressField, find, save);
         const info = document.createElement("div");
         info.style.cssText = "margin-top:5px;font-weight:600";
         const cast = document.createElement("div");
@@ -158,7 +171,7 @@ app.registerExtension({
         pasteField.placeholder = "Вставьте текст рефпака";
         pasteField.setAttribute("aria-label", pasteField.placeholder);
         pasteField.style.cssText = "width:100%;box-sizing:border-box;resize:none";
-        panel.append(buttons, notice, pasteField, info, speech, cast);
+        panel.append(buttons, addressRow, notice, pasteField, info, speech, cast);
         node.addDOMWidget("take_info", "refpack_info", panel, {
             serialize: false, getMinHeight: () => 160, getMaxHeight: () => 160,
         });
@@ -243,6 +256,31 @@ app.registerExtension({
             }
             notice.textContent = message;
         });
+        address.addEventListener("click", async () => {
+            const open = addressRow.style.display === "none";
+            addressRow.style.display = open ? "flex" : "none";
+            if (!open) return;
+            try {
+                addressField.value = (await (await api.fetchApi("/refpack_studio/forge_address")).json()).address;
+            } catch (error) {
+                notice.textContent = error.message;
+            }
+        });
+        async function setAddress(path, body, progress) {
+            find.disabled = save.disabled = true;
+            notice.textContent = progress;
+            try {
+                addressField.value = (await post(path, body)).address;
+                notice.textContent = `Адрес Кузни сохранён: ${addressField.value}`;
+            } catch (error) {
+                notice.textContent = error.message;
+            } finally {
+                find.disabled = save.disabled = false;
+            }
+        }
+        find.addEventListener("click", () => setAddress("forge_find", {}, "Ищу Кузню в домашней сети…"));
+        save.addEventListener("click", () => setAddress("forge_address", { address: addressField.value }, ""));
+        for (const type of ["keydown", "paste"]) addressField.addEventListener(type, event => event.stopPropagation());
         run.addEventListener("click", async () => {
             // The Run command keeps the batch count; older or renamed commands fall back to one launch.
             const command = app.extensionManager?.command;

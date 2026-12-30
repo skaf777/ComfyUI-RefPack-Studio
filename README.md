@@ -19,6 +19,8 @@ Add **RefPack Studio → RefPack Prompt** and connect its `prompt` output to a S
 
 **Следующий дубль** loads the next take from a local SceneForge server (`http://127.0.0.1:8765`, or `SCENEFORGE_URL`), starting from the row marked «Начать отсюда» there. SceneForge generates the take prompt first when it is missing. **Генерация** is the ordinary Run. Every accepted launch, from this button or from Run, is reported to SceneForge with its result. Nothing is queued automatically.
 
+If SceneForge runs on another computer in the home network, press **Адрес Кузни**, then **Найти**, or type its address (`192.168.1.10`) and save. First enable this computer in SceneForge under Настройки → КОМПЬЮТЕРЫ. The address is stored in `forge_address.txt` in this folder and takes priority over `SCENEFORGE_URL`. An empty address restores the default. Several computers share one queue and never get the same take.
+
 If the browser blocks clipboard access, the button focuses a paste field. Press **Ctrl+V** or choose **Paste** there to replace the entire prompt.
 
 ## AutoCache
