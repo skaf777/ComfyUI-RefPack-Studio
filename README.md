@@ -17,6 +17,8 @@ A compatible ComfyUI installation and MiniMax H3 video VAE are required. No extr
 
 Add **RefPack Studio → RefPack Prompt** and connect its `prompt` output to a STRING input. **Загрузить из буфера** replaces the text with the current clipboard contents. The node shows the SceneForge take ID, duration, and present characters with their Picture tags. For a `SPEAKER` and `DIALOGUE` pair in the take prompt, it displays the speaker and the first two words. Hover over the preview for the full line. The workflow stores and outputs the complete prompt, including the packet JSON.
 
+**Следующий дубль** loads the next take from a local SceneForge server (`http://127.0.0.1:8765`, or `SCENEFORGE_URL`), starting from the row marked «Начать отсюда» there. SceneForge generates the take prompt first when it is missing. **Генерация** is the ordinary Run. Every accepted launch, from this button or from Run, is reported to SceneForge with its result. Nothing is queued automatically.
+
 If the browser blocks clipboard access, the button focuses a paste field. Press **Ctrl+V** or choose **Paste** there to replace the entire prompt.
 
 ## AutoCache

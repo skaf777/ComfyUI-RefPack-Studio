@@ -127,9 +127,12 @@ WEB_DIRECTORY = "./web"
 from server import PromptServer
 from aiohttp import web
 from .autocache import clear_cache
+from . import forge_transfer
 
 if getattr(PromptServer, "instance", None) is not None:
     @PromptServer.instance.routes.post("/refpack_studio/clear_cache")
     async def clear_autocache(request):
         clear_cache()
         return web.json_response({"ok": True})
+
+    forge_transfer.register(PromptServer.instance)
