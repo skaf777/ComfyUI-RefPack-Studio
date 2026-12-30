@@ -83,26 +83,78 @@ function dialoguePreview(text, entries) {
     return previews;
 }
 
-function speakersText(names) {
-    const unique = [...new Set(names.filter(Boolean))];
-    if (unique.length > 1) return `Говорят ${unique.length}: ${unique.join(", ")}.`;
-    if (unique.length) return `Говорит: ${unique[0]}.`;
-    return names.length ? "Говорящий не указан." : "Без реплик.";
+const styles = `
+.rpp{box-sizing:border-box;overflow:auto;color:#e8edf4;font:13px/1.4 system-ui,sans-serif;overflow-wrap:anywhere}
+.rpp [hidden],.rpp div:empty{display:none!important}
+.rpp button{cursor:pointer;font:inherit;border-radius:6px;border:1px solid #3a4759;background:#1a2028;color:#e8edf4;padding:4px 10px}
+.rpp button:hover{filter:brightness(1.2)}
+.rpp button:disabled{opacity:.45;cursor:default}
+.rpp .rpp-main{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+.rpp .rpp-main button{font-size:15px;font-weight:700;padding:9px 6px}
+.rpp .rpp-next{background:#2f6fed;border-color:#2f6fed;color:#fff}
+.rpp .rpp-run{border:1px solid #4a86ff;color:#a9c5ff}
+.rpp .rpp-tools{display:flex;gap:6px;margin-top:6px}
+.rpp .rpp-tools button{font-size:12px;padding:2px 8px;background:#0d1015aa;border-color:transparent;color:#b6c0ce}
+.rpp .rpp-row{display:flex;gap:6px;margin-top:6px}
+.rpp input,.rpp textarea{box-sizing:border-box;flex:1;min-width:0;width:100%;padding:5px 8px;border:1px solid #3a4759;border-radius:6px;background:#0d1015;color:#e8edf4;font:inherit;resize:none}
+.rpp textarea{margin-top:6px;border-color:#4a86ff}
+.rpp .rpp-notice{margin-top:6px;padding:6px 10px;border-radius:6px;background:#182338;color:#c9dbff}
+.rpp .rpp-card{margin-top:8px;padding:10px 12px;border-radius:8px;background:#111419;border-left:6px solid #6b7280}
+.rpp .rpp-head{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.rpp .rpp-row-number{font-size:28px;line-height:1.1;font-weight:800}
+.rpp .rpp-badge{display:inline-flex;align-items:center;gap:6px;padding:4px 12px;border-radius:99px;background:#48515f;color:#fff;font-size:14px;font-weight:800;white-space:nowrap}
+.rpp .rpp-label{margin-top:8px;color:#8b96a7;font-size:11px;font-weight:700;letter-spacing:.08em}
+.rpp .rpp-name{color:#ffd166;font-size:24px;line-height:1.2;font-weight:800}
+.rpp .rpp-name.rpp-silent{color:#8b96a7;font-size:18px}
+.rpp .rpp-quote{color:#b6c0ce;font-style:italic}
+.rpp .rpp-chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.rpp .rpp-chip{padding:2px 8px;border-radius:5px;background:#202832;color:#c5cedb;font-size:12px}
+.rpp .rpp-warn{background:#3d2f12;color:#f2b34b}
+.rpp .rpp-dim{margin-top:8px;color:#76839a;font-size:11px}
+.rpp .rpp-done{border-left-color:#ef4444}.rpp .rpp-done .rpp-badge{background:#dc2626}
+.rpp .rpp-todo{border-left-color:#22c55e}.rpp .rpp-todo .rpp-badge{background:#22c55e;color:#04210f}
+.rpp .rpp-upcoming{padding:7px 12px;background:#111419b3;color:#b6c0ce}
+.rpp .rpp-upcoming .rpp-label{margin:0}
+.rpp .rpp-upcoming .rpp-row-number{font-size:16px}
+.rpp .rpp-upcoming .rpp-name{flex:1;font-size:15px;color:#d9bd7c}
+.rpp .rpp-upcoming .rpp-badge{font-size:11px;padding:1px 8px}
+.rpp .rpp-upcoming .rpp-dim{margin-top:2px;font-size:12px;color:#a3adbc}
+`;
+
+function box(className, text = "", ...children) {
+    const element = document.createElement("div");
+    element.className = className;
+    element.textContent = text;
+    element.append(...children);
+    return element;
 }
 
-function launchesText(comfy) {
-    // Launches before this date were never recorded, so their absence proves nothing.
-    if (!comfy) return "Записанных запусков нет (до 30.12.2026 они не записывались).";
+// Red: the take is marked as rendered in SceneForge. Green: it is not. The mark is only a label.
+function statusOf(take) {
+    if (!take) return { card: "", badge: "" };
+    return take.status === "rendered"
+        ? { card: "rpp-done", badge: "✓ ОТРЕНДЕРЕН" }
+        : { card: "rpp-todo", badge: "○ НЕ ОТРЕНДЕРЕН" };
+}
+
+function launchChip(comfy) {
+    if (!comfy) {
+        const chip = box("rpp-chip", "Запусков не записано");
+        chip.title = "Запуски до 30.12.2026 не записывались, поэтому дубль мог рендериться раньше.";
+        return chip;
+    }
     const time = new Date(comfy.last_at).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
-    const result = { running: "в работе", ok: "готово", error: "ошибка", cancelled: "отменён" }[comfy.last_result] ?? "";
-    return `Запусков записано: ${comfy.count}, последний ${time}, ${result}${comfy.last_computer ? `, ${comfy.last_computer}` : ""}.`;
+    const result = { running: "в работе", ok: "готово", error: "ошибка", cancelled: "отменён" }[comfy.last_result];
+    return box("rpp-chip", [`Запусков: ${comfy.count}`, time, result, comfy.last_computer].filter(Boolean).join(" · "));
 }
 
 function promptText(take) {
-    if (take.prompt === "ready") return "Промпт готов.";
-    if (take.prompt === "stale") return "Промпт есть, но данные дубля изменились.";
-    return take.error ? `Промпт не создан: ${take.error}` : "Промпта ещё нет.";
+    if (take.prompt === "ready") return "✓ Промпт готов";
+    if (take.prompt === "stale") return "Промпт есть, но данные дубля изменились";
+    return take.error ? `Промпт не создан: ${take.error}` : "Промпта ещё нет, Кузня создаст его по кнопке";
 }
+
+const namesOf = names => [...new Set(names.filter(Boolean))].join(", ") || (names.length ? "Говорящий не указан" : "Без реплик");
 
 const forge = (action, body) => post(`forge/${action}`, body);
 
@@ -144,6 +196,9 @@ function reportLaunch(output, promptId) {
 app.registerExtension({
     name: "RefPackStudio.Prompt",
     setup() {
+        const sheet = document.createElement("style");
+        sheet.textContent = styles;
+        document.head.append(sheet);
         // Counts every accepted launch: the node button, Run and its hotkey.
         const queuePrompt = api.queuePrompt;
         api.queuePrompt = async function (...args) {
@@ -156,62 +211,54 @@ app.registerExtension({
         if (node.comfyClass !== "RefPackStudioPrompt") return;
         const prompt = node.widgets.find(w => w.name === "prompt");
         const panel = document.createElement("div");
-        panel.style.cssText = "box-sizing:border-box;overflow:auto;color:var(--input-text);font:13px/1.45 sans-serif;overflow-wrap:anywhere";
+        panel.className = "rpp";
         function button(label) {
             const element = document.createElement("button");
             element.type = "button";
             element.textContent = label;
-            element.style.cssText = "cursor:pointer;padding:4px 12px;border:1px solid var(--border-color);border-radius:5px;background:var(--comfy-input-bg);color:inherit";
             return element;
         }
         const next = button("Следующий дубль");
-        next.style.fontWeight = "700";
+        next.className = "rpp-next";
         const run = button("Генерация");
+        run.className = "rpp-run";
         const paste = button("Загрузить из буфера");
-        const buttons = document.createElement("div");
-        buttons.style.cssText = "display:flex;flex-wrap:wrap;gap:6px";
         const address = button("Адрес Кузни");
-        buttons.append(next, run, paste, address);
+        const buttons = box("rpp-main", "", next, run);
+        const tools = box("rpp-tools", "", paste, address);
         const addressRow = document.createElement("div");
-        addressRow.style.cssText = "display:none;gap:6px;margin-top:6px";
+        addressRow.className = "rpp-row";
+        addressRow.hidden = true;
         const addressField = document.createElement("input");
         addressField.type = "text";
         addressField.placeholder = "192.168.1.10";
         addressField.setAttribute("aria-label", "Адрес Кузни");
-        addressField.style.cssText = "flex:1;min-width:0;padding:4px 8px;border:1px solid var(--border-color);border-radius:5px;background:var(--comfy-input-bg);color:inherit";
         const find = button("Найти");
         const save = button("Сохранить");
         addressRow.append(addressField, find, save);
-        const who = document.createElement("div");
-        who.style.cssText = "margin-top:6px;font-size:18px;line-height:1.3;font-weight:700";
-        const state = document.createElement("div");
-        state.style.cssText = "margin-top:2px;font-size:14px;font-weight:600";
-        const upcoming = document.createElement("div");
-        upcoming.style.cssText = "margin:5px 0;padding-top:5px;border-top:1px solid var(--border-color)";
-        const info = document.createElement("div");
-        const cast = document.createElement("div");
-        const speech = document.createElement("div");
-        speech.style.fontStyle = "italic";
+        const current = box("");
+        const upcoming = box("");
         const notice = document.createElement("div");
+        notice.className = "rpp-notice";
         notice.setAttribute("role", "status");
         const pasteField = document.createElement("textarea");
         pasteField.hidden = true;
         pasteField.rows = 1;
         pasteField.placeholder = "Вставьте текст рефпака";
         pasteField.setAttribute("aria-label", pasteField.placeholder);
-        pasteField.style.cssText = "width:100%;box-sizing:border-box;resize:none;margin:5px 0;padding:5px 8px;border:1px solid currentColor;border-radius:5px;background:var(--comfy-input-bg);color:inherit";
         // The node grows with this block, so an extra row never hides the buttons or the text.
         const content = document.createElement("div");
         panel.append(content);
-        content.append(buttons, addressRow, notice, pasteField, who, speech, state, upcoming, info, cast);
+        content.append(buttons, tools, addressRow, notice, pasteField, current, upcoming);
         let panelHeight = 230;
-        node.addDOMWidget("take_info", "refpack_info", panel, {
+        const widget = node.addDOMWidget("take_info", "refpack_info", panel, {
             serialize: false, getMinHeight: () => panelHeight, getMaxHeight: () => panelHeight,
         });
         const fit = () => node.setSize([Math.max(node.size[0], 470), Math.max(node.size[1], panelHeight + 218)]);
         fit();
         const heightObserver = new ResizeObserver(() => {
-            const height = content.offsetHeight + 4;
+            // ComfyUI draws the panel smaller than the widget by its margin on each side.
+            const height = content.offsetHeight + 2 * (widget?.margin ?? 10) + 2;
             if (!content.offsetHeight || height === panelHeight) return;
             panelHeight = height;
             fit();
@@ -229,9 +276,8 @@ app.registerExtension({
             pasteField.hidden = true;
             const summary = describePrompt(text);
             node.title = summary.heading ? `${title} · ${summary.heading}` : title;
-            info.textContent = summary.info;
-            cast.textContent = summary.cast ?? "";
-            loaded = summary.heading ? { lines: dialoguePreview(text, summary.entries), heading: summary.heading } : null;
+            loaded = summary.heading ? { ...summary, lines: dialoguePreview(text, summary.entries) } : null;
+            problem = text.trim() ? summary.info : "";
             known = null;
             render();
             notice.textContent = "";
@@ -241,41 +287,58 @@ app.registerExtension({
 
         // What SceneForge knows about the loaded take and the one after it. Reading only.
         let loaded = null;
+        let problem = "";
         let known = null;
         let asked = 0;
         function render() {
             const take = known?.take;
-            speech.replaceChildren();
-            who.textContent = state.textContent = "";
-            if (loaded) {
-                const spoken = loaded.lines.length ? loaded.lines : (take?.speakers ?? []).map(({ name, text }) => ({ speaker: name, quote: text }));
-                who.textContent = `${take?.label ?? loaded.heading}. ${speakersText(spoken.map(line => line.speaker))}`;
-                spoken.forEach((line, index) => {
-                    const quote = line.quote || take?.speakers?.[index]?.text;
-                    if (!quote) return;
-                    const element = document.createElement("div");
-                    element.textContent = `${spoken.length > 1 ? `${line.speaker || "Реплика"}: ` : ""}«${quote.length > 70 ? quote.slice(0, 70).trimEnd() + "…" : quote}»`;
-                    element.title = quote;
-                    speech.append(element);
-                });
-                state.textContent = !known ? "Спрашиваю Кузню…"
-                    : known.error ? `Статус неизвестен. ${known.error}`
-                    : !take ? "Этого дубля в Кузне нет."
-                    : `Статус в Кузне: ${take.status_label}. ${launchesText(take.comfy)}${take.prompt === "stale" ? " Внимание: данные дубля изменились после создания промпта." : ""}`;
-            }
             const following = known?.next;
-            if (!loaded && (prompt.value ?? "").trim()) {
-                who.textContent = "Свой текст, не дубль из Кузни";
-                state.textContent = "Можно запускать. Ни на какой дубль в Кузне запуск не запишется.";
-            } else if (!loaded) {
-                who.textContent = "Дубль ещё не загружен";
-                if (following) state.textContent = "Нажмите «Следующий дубль»: нода сама возьмёт его из Кузни, буфер не нужен.";
-                else if (known?.error) state.textContent = known.error;
+            if (loaded) {
+                const status = statusOf(take);
+                const spoken = loaded.lines.length ? loaded.lines : (take?.speakers ?? []).map(({ name, text }) => ({ speaker: name, quote: text }));
+                const voices = new Map();
+                spoken.forEach((line, index) => {
+                    const name = line.speaker || "Говорящий не указан";
+                    voices.set(name, [...voices.get(name) ?? [], line.quote || take?.speakers?.[index]?.text || ""]);
+                });
+                const speech = [...voices].flatMap(([name, quotes]) => {
+                    const full = quotes.filter(Boolean).join(" … ");
+                    const quote = box("rpp-quote", full && `«${full.length > 70 ? full.slice(0, 70).trimEnd() + "…" : full}»`);
+                    quote.title = full;
+                    return [box("rpp-name", name), quote];
+                });
+                if (!speech.length) speech.push(box("rpp-name rpp-silent", "Без реплик"));
+                const badge = box("rpp-badge", !known ? "Спрашиваю Кузню…" : known.error ? "? СТАТУС НЕИЗВЕСТЕН" : take ? status.badge : "НЕТ В КУЗНЕ");
+                if (take) badge.title = `Статус в Кузне: ${take.status_label}`;
+                const chips = box("rpp-chips");
+                if (take) chips.append(box("rpp-chip", `В Кузне: ${take.status_label}`), launchChip(take.comfy));
+                if (take?.prompt === "stale") chips.append(box("rpp-chip rpp-warn", "Данные дубля изменились после создания промпта"));
+                if (known?.error) chips.append(box("rpp-chip rpp-warn", known.error));
+                current.className = `rpp-card ${status.card}`;
+                current.replaceChildren(
+                    box("rpp-head", "", box("rpp-row-number", take?.label ?? loaded.heading), badge),
+                    box("rpp-label", voices.size > 1 ? `ГОВОРЯТ ${voices.size}` : voices.size ? "ГОВОРИТ" : ""), ...speech, chips,
+                    box("rpp-dim", `${loaded.info} · ${loaded.cast}`));
+            } else {
+                const custom = Boolean(problem);
+                current.className = "rpp-card";
+                current.replaceChildren(
+                    box("rpp-name rpp-silent", custom ? "Свой текст, не дубль из Кузни" : "Дубль ещё не загружен"),
+                    box("rpp-quote", custom ? "Можно запускать. Ни на какой дубль в Кузне запуск не запишется."
+                        : following ? "Нажмите «Следующий дубль», нода сама возьмёт его из Кузни." : known?.error ?? ""),
+                    box("rpp-dim", problem));
             }
-            upcoming.textContent = !known || known.error ? ""
-                : following ? `Следующий: ${following.label}. ${speakersText(following.speakers.map(line => line.name))} ${following.status_label}. ${promptText(following)}`
-                : known.marked ? "Следующий: дубли до конца списка уже взяты." : "В Кузне нажмите «Начать отсюда» в строке нужного дубля, затем здесь «Следующий дубль». Буфер не нужен.";
-            upcoming.hidden = !upcoming.textContent;
+            upcoming.className = `rpp-card rpp-upcoming ${statusOf(following).card}`;
+            upcoming.replaceChildren();
+            upcoming.hidden = !known || Boolean(known.error);
+            if (following) {
+                upcoming.append(
+                    box("rpp-label", "СЛЕДУЮЩИЙ"),
+                    box("rpp-head", "", box("rpp-row-number", following.label), box("rpp-name", namesOf(following.speakers.map(line => line.name))), box("rpp-badge", statusOf(following).badge)),
+                    box("rpp-dim", promptText(following)));
+            } else {
+                upcoming.append(known?.marked ? "Дубли до конца списка уже взяты." : "В Кузне нажмите «Начать отсюда» в строке нужного дубля, затем здесь «Следующий дубль».");
+            }
         }
         async function ask() {
             const attempt = ++asked;
@@ -339,7 +402,6 @@ app.registerExtension({
         });
         next.addEventListener("click", async () => {
             next.disabled = run.disabled = paste.disabled = true;
-            next.style.opacity = run.style.opacity = paste.style.opacity = "0.5";
             const started = Date.now();
             let message;
             try {
@@ -353,19 +415,18 @@ app.registerExtension({
                 if (!node.graph) return;
                 await forge("loaded", { ...target, rev });
                 replacePrompt(packet.text);
-                message = `Загружен ${target.label}.` + (packet.stale ? " Внимание: промпт создан для прежних данных дубля." : "");
+                message = "";
             } catch (error) {
                 message = error.message;
             } finally {
                 next.disabled = run.disabled = paste.disabled = false;
-                next.style.opacity = run.style.opacity = paste.style.opacity = "";
-            }
+                }
             notice.textContent = message;
             ask();
         });
         address.addEventListener("click", async () => {
-            const open = addressRow.style.display === "none";
-            addressRow.style.display = open ? "flex" : "none";
+            const open = addressRow.hidden;
+            addressRow.hidden = !open;
             if (open) pasteField.hidden = true;
             if (!open) return;
             try {
@@ -381,7 +442,7 @@ app.registerExtension({
                 addressField.value = (await post(path, body)).address;
                 const { error } = await ask() ?? {};
                 notice.textContent = error ? `Адрес сохранён, но связи нет. ${error}` : `Кузня отвечает. Адрес сохранён: ${addressField.value}`;
-                if (!error) addressRow.style.display = "none";
+                if (!error) addressRow.hidden = true;
             } catch (error) {
                 notice.textContent = error.message;
             } finally {
@@ -420,7 +481,7 @@ app.registerExtension({
                 }
             }
             notice.textContent = reason + " После этого хватит одного клика. Сейчас нажмите Ctrl+V в поле ниже.";
-            addressRow.style.display = "none";
+            addressRow.hidden = true;
             pasteField.hidden = false;
             pasteField.focus();
         });
