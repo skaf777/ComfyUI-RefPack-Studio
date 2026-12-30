@@ -112,6 +112,7 @@ const styles = `
 .rpp .rpp-warn{background:#3d2f12;color:#f2b34b}
 .rpp .rpp-dim{margin-top:8px;color:#76839a;font-size:11px}
 .rpp .rpp-done{border-left-color:#ef4444}.rpp .rpp-done .rpp-badge{background:#dc2626}
+.rpp .rpp-busy{border-left-color:#f2b34b}.rpp .rpp-busy .rpp-badge{background:#f2b34b;color:#2b1d00}
 .rpp .rpp-todo{border-left-color:#22c55e}.rpp .rpp-todo .rpp-badge{background:#22c55e;color:#04210f}
 .rpp .rpp-upcoming{padding:7px 12px;background:#111419b3;color:#b6c0ce}
 .rpp .rpp-upcoming .rpp-label{margin:0}
@@ -129,10 +130,16 @@ function box(className, text = "", ...children) {
     return element;
 }
 
-// Red: the take is marked as rendered in SceneForge. Green: it is not. The mark is only a label.
+// A render that never reported its end (a crash, a restart) stops looking active after this time.
+const RUNNING_MS = 3 * 60 * 60 * 1000;
+const isRunning = comfy => comfy?.last_result === "running" && Date.now() - new Date(comfy.last_at) < RUNNING_MS;
+
+// Red: marked as rendered in SceneForge, or a recorded launch finished. The mark itself is never changed.
 function statusOf(take) {
     if (!take) return { card: "", badge: "" };
-    return take.status === "rendered"
+    const { comfy } = take;
+    if (isRunning(comfy)) return { card: "rpp-busy", badge: "▶ РЕНДЕРИТСЯ" };
+    return take.status === "rendered" || comfy?.done > 0 || comfy?.last_result === "ok"
         ? { card: "rpp-done", badge: "✓ ОТРЕНДЕРЕН" }
         : { card: "rpp-todo", badge: "○ НЕ ОТРЕНДЕРЕН" };
 }
@@ -144,7 +151,7 @@ function launchChip(comfy) {
         return chip;
     }
     const time = new Date(comfy.last_at).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
-    const result = { running: "в работе", ok: "готово", error: "ошибка", cancelled: "отменён" }[comfy.last_result];
+    const result = { running: isRunning(comfy) ? "в работе" : "чем закончился, неизвестно", ok: "готово", error: "ошибка", cancelled: "отменён" }[comfy.last_result];
     return box("rpp-chip", [`Запусков: ${comfy.count}`, time, result, comfy.last_computer].filter(Boolean).join(" · "));
 }
 
@@ -354,15 +361,17 @@ app.registerExtension({
             return answer;
         }
         const timer = setInterval(() => { if (!document.hidden && node.graph) ask(); }, 10000);
-        const askSoon = () => setTimeout(ask, 700);
-        api.addEventListener?.("execution_success", askSoon);
+        // The server reports the result of a render within a few seconds of its end.
+        const askSoon = () => [700, 3500].forEach(delay => setTimeout(ask, delay));
+        const endings = ["execution_success", "execution_error", "execution_interrupted"];
+        for (const type of endings) api.addEventListener?.(type, askSoon);
         window.addEventListener("focus", ask);
         window.addEventListener("refpack-launch", askSoon);
         const removed = node.onRemoved;
         node.onRemoved = function (...args) {
             clearInterval(timer);
             heightObserver.disconnect();
-            api.removeEventListener?.("execution_success", askSoon);
+            for (const type of endings) api.removeEventListener?.(type, askSoon);
             window.removeEventListener("focus", ask);
             window.removeEventListener("refpack-launch", askSoon);
             return removed?.apply(this, args);

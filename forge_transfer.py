@@ -21,6 +21,8 @@ NETWORK_PORT = 8766
 ADDRESS_FILE = Path(__file__).resolve().parent / "forge_address.txt"
 ACTIONS = ("next", "packet", "loaded", "launched", "info")
 POLL_SECONDS = 2
+REPORT_ATTEMPTS = 60
+REPORT_RETRY_SECONDS = 10
 
 _trackers = set()
 
@@ -130,7 +132,11 @@ async def track(queue, body):
         if missing > 1:
             result = "cancelled"
         if result in ("ok", "error", "cancelled"):
-            status, data = await call_forge("finished", {**body, "result": result})
+            for _ in range(REPORT_ATTEMPTS):
+                status, data = await call_forge("finished", {**body, "result": result})
+                if status not in (502, 504):
+                    break
+                await asyncio.sleep(REPORT_RETRY_SECONDS)  # SceneForge may be restarting
             if status != 200:
                 logging.warning("RefPack Prompt: SceneForge did not record the result: %s", data.get("error"))
             return

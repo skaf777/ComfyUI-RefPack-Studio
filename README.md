@@ -17,7 +17,7 @@ A compatible ComfyUI installation and MiniMax H3 video VAE are required. No extr
 
 Add **RefPack Studio → RefPack Prompt** and connect its `prompt` output to a STRING input. **Загрузить из буфера** replaces the text with the current clipboard contents. The node shows the SceneForge take ID, duration, and present characters with their Picture tags. For a `SPEAKER` and `DIALOGUE` pair in the take prompt, it displays the speaker and the first two words. Hover over the preview for the full line. The workflow stores and outputs the complete prompt, including the packet JSON.
 
-The panel shows which take is loaded, who speaks in it, its status and recorded launches in SceneForge, and the take that **Следующий дубль** will load. It refreshes every 10 seconds. A custom text is marked as such, and its launches are not recorded.
+The panel shows which take is loaded, who speaks in it, its status and recorded launches in SceneForge (red: marked as rendered or a recorded launch finished; amber: rendering), and the take that **Следующий дубль** will load. It refreshes every 10 seconds. A custom text is marked as such, and its launches are not recorded.
 
 **Следующий дубль** loads the next take from a local SceneForge server (`http://127.0.0.1:8765`, or `SCENEFORGE_URL`), starting from the row marked «Начать отсюда» there. SceneForge generates the take prompt first when it is missing. **Генерация** is the ordinary Run. Every accepted launch, from this button or from Run, is reported to SceneForge with its result. Nothing is queued automatically.
 
