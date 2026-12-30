@@ -56,6 +56,7 @@ function dialoguePreview(text, entries) {
     const lines = take.split(/\r?\n/).map(line => line.trim());
     const previews = [];
     let speaker = "";
+    let last;
     for (let i = 0; i < lines.length; i++) {
         const who = lines[i].match(/^SPEAKER\s*:\s*(.*)$/i);
         if (who) {
@@ -64,21 +65,43 @@ function dialoguePreview(text, entries) {
             const named = picture && label.slice(picture.length).replace(/^[\s—–:-]+/, "");
             const character = picture && Array.isArray(entries) && entries.find(c => c?.picture === picture && c.subject_type !== "OBJECT");
             speaker = named || character?.name || label;
+            // The speaker can also follow its DIALOGUE line.
+            if (last && !last.speaker) last.speaker = speaker;
             continue;
         }
         const dialogue = lines[i].match(/^DIALOGUE(?:\s*\|.*?)?\s*:(?=\s|["«“]|$)\s*(.*)$/i);
         if (!dialogue) continue;
-        // SceneForge also exports the quotation on the line after the timing.
-        const next = lines[i + 1] ?? "";
-        const content = dialogue[1] || (/^["«“]/.test(next) ? next : "");
+        // The line itself may follow the timing, with or without quotes, and may repeat its speaker.
+        const following = lines[i + 1] ?? "";
+        const content = (dialogue[1] || (/^(?:ADDRESSEE|SPEAKER)\b/i.test(following) ? "" : following))
+            .replace(/^<Picture \d+>[^:"«“]*:\s*/i, "");
         if (/^(?:none|no dialogue|нет реплик)[.!]?$/i.test(content)) continue;
-        const quote = content.replace(/^["«“]|["»”]$/g, "").trim();
-        if (!quote) continue;
-        const words = quote.split(/\s+/);
-        const short = words.length > 2 ? words.slice(0, 2).join(" ").replace(/[.,;:…]+$/, "") + "…" : quote;
-        previews.push({ label: `${speaker || "Реплика"} — «${short}»`, quote });
+        const quote = /^<Picture/i.test(content) ? "" : content.replace(/^["«“]|["»”]$/g, "").trim();
+        last = { speaker, quote };
+        previews.push(last);
     }
     return previews;
+}
+
+function speakersText(names) {
+    const unique = [...new Set(names.filter(Boolean))];
+    if (unique.length > 1) return `Говорят ${unique.length}: ${unique.join(", ")}.`;
+    if (unique.length) return `Говорит: ${unique[0]}.`;
+    return names.length ? "Говорящий не указан." : "Без реплик.";
+}
+
+function launchesText(comfy) {
+    // Launches before this date were never recorded, so their absence proves nothing.
+    if (!comfy) return "Записанных запусков нет (до 30.12.2026 они не записывались).";
+    const time = new Date(comfy.last_at).toLocaleString("ru-RU", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+    const result = { running: "в работе", ok: "готово", error: "ошибка", cancelled: "отменён" }[comfy.last_result] ?? "";
+    return `Запусков записано: ${comfy.count}, последний ${time}, ${result}${comfy.last_computer ? `, ${comfy.last_computer}` : ""}.`;
+}
+
+function promptText(take) {
+    if (take.prompt === "ready") return "Промпт готов.";
+    if (take.prompt === "stale") return "Промпт есть, но данные дубля изменились.";
+    return take.error ? `Промпт не создан: ${take.error}` : "Промпта ещё нет.";
 }
 
 const forge = (action, body) => post(`forge/${action}`, body);
@@ -113,7 +136,7 @@ function reportLaunch(output, promptId) {
         if (take) takes.set(JSON.stringify(take), take);
     }
     for (const take of takes.values()) {
-        forge("launched", { ...take, prompt_id: promptId }).catch(error =>
+        forge("launched", { ...take, prompt_id: promptId }).then(() => window.dispatchEvent(new Event("refpack-launch"))).catch(error =>
             app.extensionManager?.toast?.add?.({ severity: "warn", summary: "Кузня не записала запуск", detail: error.message, life: 6000 }));
     }
 }
@@ -142,6 +165,7 @@ app.registerExtension({
             return element;
         }
         const next = button("Следующий дубль");
+        next.style.fontWeight = "700";
         const run = button("Генерация");
         const paste = button("Загрузить из буфера");
         const buttons = document.createElement("div");
@@ -158,8 +182,13 @@ app.registerExtension({
         const find = button("Найти");
         const save = button("Сохранить");
         addressRow.append(addressField, find, save);
+        const who = document.createElement("div");
+        who.style.cssText = "margin-top:6px;font-size:18px;line-height:1.3;font-weight:700";
+        const state = document.createElement("div");
+        state.style.cssText = "margin-top:2px;font-size:14px;font-weight:600";
+        const upcoming = document.createElement("div");
+        upcoming.style.cssText = "margin:5px 0;padding-top:5px;border-top:1px solid var(--border-color)";
         const info = document.createElement("div");
-        info.style.cssText = "margin-top:5px;font-weight:600";
         const cast = document.createElement("div");
         const speech = document.createElement("div");
         speech.style.fontStyle = "italic";
@@ -170,12 +199,25 @@ app.registerExtension({
         pasteField.rows = 1;
         pasteField.placeholder = "Вставьте текст рефпака";
         pasteField.setAttribute("aria-label", pasteField.placeholder);
-        pasteField.style.cssText = "width:100%;box-sizing:border-box;resize:none";
-        panel.append(buttons, addressRow, notice, pasteField, info, speech, cast);
+        pasteField.style.cssText = "width:100%;box-sizing:border-box;resize:none;margin:5px 0;padding:5px 8px;border:1px solid currentColor;border-radius:5px;background:var(--comfy-input-bg);color:inherit";
+        // The node grows with this block, so an extra row never hides the buttons or the text.
+        const content = document.createElement("div");
+        panel.append(content);
+        content.append(buttons, addressRow, notice, pasteField, who, speech, state, upcoming, info, cast);
+        let panelHeight = 230;
         node.addDOMWidget("take_info", "refpack_info", panel, {
-            serialize: false, getMinHeight: () => 160, getMaxHeight: () => 160,
+            serialize: false, getMinHeight: () => panelHeight, getMaxHeight: () => panelHeight,
         });
-        node.setSize([Math.max(node.size[0], 470), Math.max(node.size[1], 378)]);
+        const fit = () => node.setSize([Math.max(node.size[0], 470), Math.max(node.size[1], panelHeight + 218)]);
+        fit();
+        const heightObserver = new ResizeObserver(() => {
+            const height = content.offsetHeight + 4;
+            if (!content.offsetHeight || height === panelHeight) return;
+            panelHeight = height;
+            fit();
+            node.setDirtyCanvas(true, true);
+        });
+        heightObserver.observe(content);
 
         let lastText;
         let readAttempt = 0;
@@ -189,16 +231,79 @@ app.registerExtension({
             node.title = summary.heading ? `${title} · ${summary.heading}` : title;
             info.textContent = summary.info;
             cast.textContent = summary.cast ?? "";
-            speech.replaceChildren();
-            for (const { label, quote } of dialoguePreview(text, summary.entries)) {
-                const line = document.createElement("div");
-                line.textContent = label;
-                line.title = quote;
-                speech.append(line);
-            }
+            loaded = summary.heading ? { lines: dialoguePreview(text, summary.entries), heading: summary.heading } : null;
+            known = null;
+            render();
             notice.textContent = "";
             node.setDirtyCanvas(true, true);
+            ask();
         }
+
+        // What SceneForge knows about the loaded take and the one after it. Reading only.
+        let loaded = null;
+        let known = null;
+        let asked = 0;
+        function render() {
+            const take = known?.take;
+            speech.replaceChildren();
+            who.textContent = state.textContent = "";
+            if (loaded) {
+                const spoken = loaded.lines.length ? loaded.lines : (take?.speakers ?? []).map(({ name, text }) => ({ speaker: name, quote: text }));
+                who.textContent = `${take?.label ?? loaded.heading}. ${speakersText(spoken.map(line => line.speaker))}`;
+                spoken.forEach((line, index) => {
+                    const quote = line.quote || take?.speakers?.[index]?.text;
+                    if (!quote) return;
+                    const element = document.createElement("div");
+                    element.textContent = `${spoken.length > 1 ? `${line.speaker || "Реплика"}: ` : ""}«${quote.length > 70 ? quote.slice(0, 70).trimEnd() + "…" : quote}»`;
+                    element.title = quote;
+                    speech.append(element);
+                });
+                state.textContent = !known ? "Спрашиваю Кузню…"
+                    : known.error ? `Статус неизвестен. ${known.error}`
+                    : !take ? "Этого дубля в Кузне нет."
+                    : `Статус в Кузне: ${take.status_label}. ${launchesText(take.comfy)}${take.prompt === "stale" ? " Внимание: данные дубля изменились после создания промпта." : ""}`;
+            }
+            const following = known?.next;
+            if (!loaded && (prompt.value ?? "").trim()) {
+                who.textContent = "Свой текст, не дубль из Кузни";
+                state.textContent = "Можно запускать. Ни на какой дубль в Кузне запуск не запишется.";
+            } else if (!loaded) {
+                who.textContent = "Дубль ещё не загружен";
+                if (following) state.textContent = "Нажмите «Следующий дубль»: нода сама возьмёт его из Кузни, буфер не нужен.";
+                else if (known?.error) state.textContent = known.error;
+            }
+            upcoming.textContent = !known || known.error ? ""
+                : following ? `Следующий: ${following.label}. ${speakersText(following.speakers.map(line => line.name))} ${following.status_label}. ${promptText(following)}`
+                : known.marked ? "Следующий: дубли до конца списка уже взяты." : "В Кузне нажмите «Начать отсюда» в строке нужного дубля, затем здесь «Следующий дубль». Буфер не нужен.";
+            upcoming.hidden = !upcoming.textContent;
+        }
+        async function ask() {
+            const attempt = ++asked;
+            let answer;
+            try {
+                answer = await forge("info", takeOf(prompt.value ?? "") ?? {});
+            } catch (error) {
+                answer = { error: error.message };
+            }
+            if (attempt !== asked) return answer;
+            known = answer;
+            render();
+            return answer;
+        }
+        const timer = setInterval(() => { if (!document.hidden && node.graph) ask(); }, 10000);
+        const askSoon = () => setTimeout(ask, 700);
+        api.addEventListener?.("execution_success", askSoon);
+        window.addEventListener("focus", ask);
+        window.addEventListener("refpack-launch", askSoon);
+        const removed = node.onRemoved;
+        node.onRemoved = function (...args) {
+            clearInterval(timer);
+            heightObserver.disconnect();
+            api.removeEventListener?.("execution_success", askSoon);
+            window.removeEventListener("focus", ask);
+            window.removeEventListener("refpack-launch", askSoon);
+            return removed?.apply(this, args);
+        };
         const changed = prompt.callback;
         prompt.callback = function (...args) {
             const result = changed?.apply(this, args);
@@ -209,6 +314,7 @@ app.registerExtension({
         node.onConfigure = function (...args) {
             const result = configured?.apply(this, args);
             lastText = undefined;
+            fit();
             refresh();
             return result;
         };
@@ -255,10 +361,12 @@ app.registerExtension({
                 next.style.opacity = run.style.opacity = paste.style.opacity = "";
             }
             notice.textContent = message;
+            ask();
         });
         address.addEventListener("click", async () => {
             const open = addressRow.style.display === "none";
             addressRow.style.display = open ? "flex" : "none";
+            if (open) pasteField.hidden = true;
             if (!open) return;
             try {
                 addressField.value = (await (await api.fetchApi("/refpack_studio/forge_address")).json()).address;
@@ -271,7 +379,9 @@ app.registerExtension({
             notice.textContent = progress;
             try {
                 addressField.value = (await post(path, body)).address;
-                notice.textContent = `Адрес Кузни сохранён: ${addressField.value}`;
+                const { error } = await ask() ?? {};
+                notice.textContent = error ? `Адрес сохранён, но связи нет. ${error}` : `Кузня отвечает. Адрес сохранён: ${addressField.value}`;
+                if (!error) addressRow.style.display = "none";
             } catch (error) {
                 notice.textContent = error.message;
             } finally {
@@ -279,7 +389,7 @@ app.registerExtension({
             }
         }
         find.addEventListener("click", () => setAddress("forge_find", {}, "Ищу Кузню в домашней сети…"));
-        save.addEventListener("click", () => setAddress("forge_address", { address: addressField.value }, ""));
+        save.addEventListener("click", () => setAddress("forge_address", { address: addressField.value }, "Проверяю связь с Кузней…"));
         for (const type of ["keydown", "paste"]) addressField.addEventListener(type, event => event.stopPropagation());
         run.addEventListener("click", async () => {
             // The Run command keeps the batch count; older or renamed commands fall back to one launch.
@@ -291,7 +401,7 @@ app.registerExtension({
             const attempt = ++readAttempt;
             let reason;
             if (!window.isSecureContext) {
-                reason = "Для чтения в один клик откройте ComfyUI через HTTPS или localhost.";
+                reason = "По сетевому адресу браузер не даёт кнопке читать буфер.";
             } else if (typeof navigator.clipboard?.readText !== "function") {
                 reason = "Этот браузер не поддерживает чтение буфера кнопкой.";
             } else {
@@ -300,7 +410,7 @@ app.registerExtension({
                     text = await navigator.clipboard.readText();
                 } catch (error) {
                     reason = !document.hasFocus() ? "Вкладка ComfyUI потеряла фокус."
-                        : error.name === "NotAllowedError" ? "Браузер не разрешил чтение буфера кнопкой."
+                        : error.name === "NotAllowedError" ? "Браузер запретил этой странице читать буфер. Разрешить можно в настройках сайта, значок слева от адреса страницы."
                         : "Браузеру не удалось прочитать буфер.";
                 }
                 if (attempt !== readAttempt) return;
@@ -309,7 +419,8 @@ app.registerExtension({
                     return;
                 }
             }
-            notice.textContent = reason + " Нажмите Ctrl+V или выберите «Вставить» в поле ниже.";
+            notice.textContent = reason + " Сейчас нажмите Ctrl+V в поле ниже. Для «Следующего дубля» буфер не нужен.";
+            addressRow.style.display = "none";
             pasteField.hidden = false;
             pasteField.focus();
         });

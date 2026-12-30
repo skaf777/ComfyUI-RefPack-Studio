@@ -19,7 +19,7 @@ from aiohttp import web
 DEFAULT_URL = "http://127.0.0.1:8765"
 NETWORK_PORT = 8766
 ADDRESS_FILE = Path(__file__).resolve().parent / "forge_address.txt"
-ACTIONS = ("next", "packet", "loaded", "launched")
+ACTIONS = ("next", "packet", "loaded", "launched", "info")
 POLL_SECONDS = 2
 
 _trackers = set()
@@ -97,7 +97,7 @@ async def call_forge(action, body):
         async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=60)) as session:
             async with session.post(f"{url}/api/comfy-transfer/{action}", json=body) as response:
                 data = json.loads(await response.text())
-                if response.status == 404 and data.get("error") == "API-метод не найден":
+                if response.status == 404 and data.get("error") in ("API-метод не найден", "Действие не найдено."):
                     data = {"error": "Кузня работает на старой версии. Перезапустите её."}
                 return response.status, data
     except asyncio.TimeoutError:
